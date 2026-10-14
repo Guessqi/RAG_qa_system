@@ -1,0 +1,35 @@
+[project]
+name = "embed-service"
+version = "0.3.0"
+description = "摄入链路第 4 阶段：只算向量、只产出待写入载荷，不落库（不连 Milvus / MySQL）"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # 共享契约包（本地路径依赖；本机无法联网 pip install，部署时请用本地 wheel / editable 安装）
+    "ingest-contracts",
+    # 本机已有：pydantic 2.12.4 / httpx 0.28.1
+    "pydantic>=2.0",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+# HTTP 层。本机当前**未安装** fastapi / uvicorn（已验证），故 app/main.py 采用保护性导入，
+# 无 fastapi 时仍可 import 模块并跑 tests/selfcheck.py。
+server = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+# 本项目自检不依赖 pytest：python -m tests.selfcheck
+pythonpath = [
+    ".",
+    "../packages/ingest_contracts/src",
+]

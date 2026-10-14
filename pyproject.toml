@@ -1,0 +1,20 @@
+[project]
+name = "reemoon-ingest-microservices"
+version = "0.1.0"
+description = "解析 / 过滤 / 二次切片 / 向量化 四个微服务 + 编排器"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv.workspace]
+# parse-service 刻意**不在** workspace 里：它是逐字复制来的独立项目，
+# 有自己的 pyproject（requires-python>=3.14.4）与 uv.lock，独立安装以免依赖冲突。
+members = [
+    "packages/*",
+    "services/filter-service",
+    "services/chunk-service",
+    "services/embed-service",
+    "services/orchestrator",
+]
+
+[tool.uv.sources]
+ingest-contracts = { workspace = true }

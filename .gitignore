@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# 虚拟环境（parse-service 的 .venv 有 1.39GB，务必不要提交）
+.venv/
+venv/
+env/
+
+# uv
+.uv/
+uv.lock.bak
+
+# 运行时
+*.log
+.env
+.env.local
+
+# 工具
+.idea/
+.vscode/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 本服务特有：运行时上传/落盘的临时文件
+/tmp/
+/tmp_uploads/
+
+# 全链路对拍的服务日志
+.e2e-logs/
+
+# 控制台后端运行时的上传与运行产物（.console/uploads + runs + logs + overrides）
+.console/
+

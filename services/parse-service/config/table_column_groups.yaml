@@ -1,0 +1,75 @@
+version: 1
+
+# 宽表列分组配置。
+# 只有当表格命中「宽表」判定（列数 >= min_columns 或表头长度 > max_group_header_chars）时，
+# 才会按本配置把整表投影成多个「主键列 + 业务分组列」的子表。
+defaults:
+  enabled: true
+  min_columns: 30
+  max_group_header_chars: 280
+  # 只对以下来源启用列分组；留空表示不限制来源。
+  allowed_sources: [xlsx, pdf, docx, image]
+  auto_group: true
+  key_columns_fallback: [first_column]
+  # 每个分组都要重复的主键列（按表头文本匹配，列号从 1 开始）。
+  key_columns: [部门, 产品经理组, 人员, 岗位, 队长, 小队]
+  drop_empty_columns: true
+  drop_empty_rows: true
+  # 默认按字段前缀识别业务分组，用于没有工作表级显式列号规则的表。
+  groups:
+    - id: c3
+      name: C3能力
+      prefixes: [C3]
+      exclude_contains: [汇总]
+    - id: c2
+      name: C2能力
+      prefixes: [C2]
+      exclude_contains: [汇总]
+    - id: c1
+      name: C1能力
+      prefixes: [C1]
+      exclude_contains: [汇总]
+    - id: x3
+      name: X3能力
+      prefixes: [X3]
+      exclude_contains: [汇总]
+    - id: x2
+      name: X2能力
+      prefixes: [X2]
+      exclude_contains: [汇总]
+    - id: x1
+      name: X1能力
+      prefixes: [X1]
+      exclude_contains: [汇总]
+
+# 工作表级显式列号规则：优先级高于 defaults.groups。
+# 键名必须与 metadata.filename 和 metadata.xlsx_sheet 完全一致。
+workbooks:
+  "备忘录和产品管理.xlsx":
+    "总人员名单和技能":
+      groups:
+        - id: summary
+          name: 人员概况与汇总
+          columns: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 58, 64, 73, 76, 79, 80, 81]
+          keep_empty_rows: true
+        - id: c3
+          name: C3能力
+          columns: [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 41, 42, 43, 72, 74, 75]
+        - id: c2
+          name: C2能力
+          columns: [29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 44, 45, 46]
+        - id: c1
+          name: C1能力
+          columns: [47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57]
+        - id: x3
+          name: X3能力
+          columns: [59, 60, 61, 62, 63]
+        - id: x2
+          name: X2能力
+          columns: [65, 66, 78]
+        - id: x1
+          name: X1能力
+          columns: [67, 68, 69, 70, 71]
+        - id: other
+          name: 其他技能
+          columns: [77]

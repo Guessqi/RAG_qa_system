@@ -1,0 +1,45 @@
+[project]
+name = "ingest-chunk-service"
+version = "0.1.0"
+description = "摄入链路第 3 阶段：主服务侧二次切片的忠实移植（切片 / chunk_id / milvus_id / 硬闸门）"
+readme = "README.md"
+requires-python = ">=3.11"
+# ⚠️ domain 层只用 stdlib + pydantic + ingest_contracts。
+# fastapi / uvicorn 只在 HTTP 模式下需要（app/main.py 里 try/except 保护性导入），
+# 所以放进 extra；离线自检（tests/selfcheck.py）不需要它们。
+dependencies = [
+    "pydantic>=2.7",
+    # 共享契约包（本地 path 依赖；也可用 PYTHONPATH 指向 packages/ingest_contracts/src）
+    "ingest-contracts",
+]
+
+[project.optional-dependencies]
+# HTTP 层：POST /v1/chunk + GET /health
+http = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+]
+# ⚠️ 生产**必须**装：SentenceSplitter 的原实现。
+# 缺失时服务会自动降级到 FallbackSentenceSplitter —— 那**不是逐字节等价**实现，
+# 仅用于离线自检 / 无依赖环境（见 README「SentenceSplitter」与
+# 「如何跑逐字节等价的 splitter」两节）。
+llama = ["llama-index-core>=0.11.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+chunk-service = "app.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+# 自检脚本不依赖 pytest：python -m tests.selfcheck
+testpaths = ["tests"]
+pythonpath = [
+    ".",
+    "../../packages/ingest_contracts/src",
+]

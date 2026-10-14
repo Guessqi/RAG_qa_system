@@ -1,0 +1,24 @@
+[project]
+name = "ai-file-parser"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14.4"
+dependencies = [
+    "fastapi>=0.136.1",
+    "python-multipart>=0.0.29",
+    "unstructured-inference>=1.6.11",
+    "unstructured[docx,md,pdf,xlsx]>=0.22.29",
+    "uvicorn>=0.47.0",
+    "openpyxl>=3.1.5",     # 读取 xlsx 浮动图片、锚点和 WPS 公式
+    "requests>=2.32.0",    # 调 OCR 服务
+    "pypdfium2>=4.30.0",   # PDF 页数 + 页面渲染（不依赖 poppler）
+    "pillow>=10.0.0",      # 渲染结果保存 PNG
+    "pypdf>=5.0.0",        # 抽取内嵌图片（可选步骤用）
+    "pdfplumber>=0.11.10",
+    "python-magic>=0.4.27",
+    "lxml>=5.0.0",
+    "pyyaml>=6.0.0",      # 读取 table_column_groups.yaml 宽表列分组配置
+    "python-magic-bin>=0.4.14; sys_platform != 'linux'",
+    "python-pptx>=1.0.2",  # PPT/PPTX shape、table、relationship、notes
+]

@@ -1,0 +1,91 @@
+"""四个微服务共享的接口契约。
+
+用法::
+
+    from ingest_contracts import Element, ParseResult, ChunkRequest, StageName, Transport
+"""
+
+from .elements import (
+    ALL_COLLECTIONS,
+    CONTENT_TYPE_TO_ELEMENT_TYPE,
+    DEFAULT_COLLECTION,
+    DEFAULT_PARSER_CHUNK_MAX_CHARS,
+    DEFAULT_PARSER_CHUNK_MAX_CHARS_BY_TYPE,
+    ELEMENT_TYPE_TO_COLLECTION,
+    PARSER_CHUNKING_OWNER,
+    Element,
+    ElementType,
+    ParserChunkContractError,
+    counts_by_type,
+    mark_parser_chunked,
+)
+from .pipeline import IngestOptions, IngestResult
+from .stages import (
+    REQUIRED_FAILURE_STAGES,
+    Chunk,
+    ChunkIndexMode,
+    ChunkRequest,
+    ChunkResult,
+    EmbedInput,
+    EmbedRequest,
+    EmbedResult,
+    FilterRequest,
+    FilterResult,
+    FilterStats,
+    ParseRequest,
+    ParseResult,
+    StageStatus,
+    Vector,
+    Warning_,
+)
+from .transport import (
+    DEFAULT_PORTS,
+    Endpoint,
+    FileParts,
+    MqEnvelope,
+    MqTopics,
+    StageName,
+    Transport,
+    TransportError,
+)
+
+__all__ = [
+    "ALL_COLLECTIONS",
+    "CONTENT_TYPE_TO_ELEMENT_TYPE",
+    "Chunk",
+    "ChunkIndexMode",
+    "ChunkRequest",
+    "ChunkResult",
+    "DEFAULT_COLLECTION",
+    "DEFAULT_PARSER_CHUNK_MAX_CHARS",
+    "DEFAULT_PARSER_CHUNK_MAX_CHARS_BY_TYPE",
+    "DEFAULT_PORTS",
+    "ELEMENT_TYPE_TO_COLLECTION",
+    "Element",
+    "ElementType",
+    "EmbedInput",
+    "EmbedRequest",
+    "EmbedResult",
+    "Endpoint",
+    "FileParts",
+    "FilterRequest",
+    "FilterResult",
+    "FilterStats",
+    "IngestOptions",
+    "IngestResult",
+    "MqEnvelope",
+    "MqTopics",
+    "PARSER_CHUNKING_OWNER",
+    "ParseRequest",
+    "ParseResult",
+    "ParserChunkContractError",
+    "REQUIRED_FAILURE_STAGES",
+    "StageName",
+    "StageStatus",
+    "Transport",
+    "TransportError",
+    "Vector",
+    "Warning_",
+    "counts_by_type",
+    "mark_parser_chunked",
+]
