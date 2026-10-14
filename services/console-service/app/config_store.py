@@ -137,20 +137,32 @@ def build_values_view() -> dict[str, Any]:
                 "service": group["service"],
                 "restart_required": group.get("restart_required"),
             }
+    # 覆盖文件里有、但配置目录里没有的项（用户自己加的自定义配置）。
+    # Setting 页要把它们列出来并可删除 —— 否则用户加了以后在界面上就"看不见"了。
+    external = [
+        {"name": name, "raw": value, "value": value}
+        for name, value in sorted(overrides.items())
+        if name not in result
+    ]
     return {
         "overrides_file": str(OVERRIDES_FILE),
+        "overrides_count": len(overrides),
         "values": result,
+        "external": external,
     }
 
 
-def apply_changes(changes: dict[str, Any]) -> dict[str, Any]:
+def apply_changes(changes: dict[str, Any], *, allow_unknown: bool = False) -> dict[str, Any]:
     """写入/删除覆盖值。
 
     Args:
         changes: ``{变量名: 新值}``；值为 ``None`` 表示**删除覆盖**（回到默认）。
+        allow_unknown: 目录里**没有**的变量名是否也照写。
+            默认 ``False``（旧行为：只收进 ``unknown`` 不写）；
+            置 ``True`` 供 Setting 页新增"自定义配置项"用。
 
     Returns:
-        ``{changed, restart_required, overrides_file}``，形状对齐 API.md §2。
+        ``{changed, unchanged, unknown, added, unknown_changed, restart_required, ...}``
     """
     catalog = build_catalog()
     kinds = {
@@ -168,11 +180,16 @@ def apply_changes(changes: dict[str, Any]) -> dict[str, Any]:
     before = dict(current)
     changed: list[dict[str, Any]] = []
     unknown: list[str] = []
+    # 本次动过的"目录之外的变量"：用来提示"不确定哪个服务会读它"
+    external_touched: set[str] = set()
 
     for name, value in changes.items():
-        if name not in kinds:
+        known = name in kinds
+        if not known and not allow_unknown:
             unknown.append(name)
             continue
+        if not known:
+            external_touched.add(name)
         if value is None:
             if name in current:
                 changed.append({"name": name, "from": current[name], "to": None})
@@ -193,10 +210,20 @@ def apply_changes(changes: dict[str, Any]) -> dict[str, Any]:
         if target and target not in services:
             services.append(target)
 
+    # `added` = 本次**新写入**的自定义项（之前不存在）；`unknown_changed` = 本次动过的全部自定义项
+    added = [
+        c["name"]
+        for c in really_changed
+        if c["name"] in external_touched and c.get("from") is None
+    ]
+    unknown_changed = [c["name"] for c in really_changed if c["name"] in external_touched]
+
     return {
         "changed": really_changed,
         "unchanged": [c["name"] for c in changed if c not in really_changed],
         "unknown": unknown,
+        "added": added,
+        "unknown_changed": unknown_changed,
         "restart_required": services,
         "overrides_file": str(OVERRIDES_FILE),
         "overrides_count": len(current),

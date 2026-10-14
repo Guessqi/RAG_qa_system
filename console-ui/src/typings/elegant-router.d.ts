@@ -27,6 +27,8 @@ declare module "@elegant-router/types" {
     "ingest_dictionary": "/ingest/dictionary";
     "ingest_endpoints": "/ingest/endpoints";
     "ingest_filter": "/ingest/filter";
+    "ingest_settings": "/ingest/settings";
+    "ingest_switches": "/ingest/switches";
     "ingest_upload": "/ingest/upload";
     "login": "/login/:module(pwd-login|code-login|register|reset-pwd|bind-wechat)?";
   };
@@ -93,6 +95,8 @@ declare module "@elegant-router/types" {
     | "ingest_dictionary"
     | "ingest_endpoints"
     | "ingest_filter"
+    | "ingest_settings"
+    | "ingest_switches"
     | "ingest_upload"
   >;
 

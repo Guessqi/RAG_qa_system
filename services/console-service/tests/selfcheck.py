@@ -168,6 +168,29 @@ def test_config_store() -> None:
         eq("重复提交同值 = 无变更", len(again["changed"]), 0)
         eq("重复提交同值不要求重启", again["restart_required"], [])
 
+        # ---- 自定义配置项（Setting 页）：allow_unknown 的语义 ----
+        config_store.write_overrides_raw({})
+        denied = config_store.apply_changes({"MY_CUSTOM": "1"})
+        eq("默认拒绝目录外变量", denied["unknown"], ["MY_CUSTOM"])
+        eq("默认拒绝时不写入", denied["overrides_count"], 0)
+
+        accepted = config_store.apply_changes({"MY_CUSTOM": "1"}, allow_unknown=True)
+        eq("allow_unknown=True 才写入", accepted["added"], ["MY_CUSTOM"])
+        eq("unknown_changed 标出目录外变量", accepted["unknown_changed"], ["MY_CUSTOM"])
+        eq("目录外变量推不出该重启谁", accepted["restart_required"], [])
+        eq("目录内变量仍能推出重启服务",
+           config_store.apply_changes({"CHUNKING_MAX_CHARACTERS": 900}, allow_unknown=True)["restart_required"],
+           ["parse"])
+
+        view_ext = config_store.build_values_view()
+        eq("external 暴露目录外覆盖", [e["name"] for e in view_ext["external"]], ["MY_CUSTOM"])
+        eq("external 带原始文本", view_ext["external"][0]["raw"], "1")
+        eq("overrides_count 统计覆盖文件条数", view_ext["overrides_count"], 2)
+
+        removed = config_store.apply_changes({"MY_CUSTOM": None}, allow_unknown=True)
+        eq("传 null 可删除自定义项", removed["changed"][0]["to"], None)
+        eq("删除后 external 为空", config_store.build_values_view()["external"], [])
+
         reset = config_store.reset_overrides()
         check("reset 清空覆盖", reset["overrides_count"] == 0, f"count={reset['overrides_count']}")
     finally:

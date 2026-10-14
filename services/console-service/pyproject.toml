@@ -1,0 +1,32 @@
+[project]
+name = "ingest-console-service"
+version = "0.1.0"
+description = "摄入链路控制台后端：上传 / 跑流水线看切片 / 配置开关 / 组件接入 / 数据字典"
+readme = "API.md"
+requires-python = ">=3.11"
+# ⚠️ 刻意**不依赖 fastapi/uvicorn**：整个 HTTP 层是标准库
+#   `http.server.ThreadingHTTPServer`，所以这个服务在只有 pydantic + httpx
+#   的环境里就能起来（本机沙箱装不了 fastapi 时也能跑）。
+dependencies = [
+    "pydantic>=2.7",
+    "httpx>=0.27",
+    # 共享契约包（本地 workspace 依赖）
+    "ingest-contracts",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+console-service = "app.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+# 自检脚本是不依赖 pytest 的纯脚本；装上 pytest 后也可以直接 pytest tests/selfcheck.py
+testpaths = ["tests"]

@@ -25,5 +25,7 @@ export const views: Record<LastLevelRouteKey, RouteComponent | (() => Promise<Ro
   ingest_dictionary: () => import("@/views/ingest/dictionary/index.vue"),
   ingest_endpoints: () => import("@/views/ingest/endpoints/index.vue"),
   ingest_filter: () => import("@/views/ingest/filter/index.vue"),
+  ingest_settings: () => import("@/views/ingest/settings/index.vue"),
+  ingest_switches: () => import("@/views/ingest/switches/index.vue"),
   ingest_upload: () => import("@/views/ingest/upload/index.vue"),
 };

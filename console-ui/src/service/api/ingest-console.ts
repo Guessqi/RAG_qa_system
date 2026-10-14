@@ -221,11 +221,34 @@ export interface ConfigValueTriple {
   override: unknown;
   effective: unknown;
   source: 'override' | 'env' | 'default' | string;
+  /** 覆盖文件里的**原始文本**（`override` 是解析后的值）；没有覆盖时缺省 / `null` */
+  override_raw?: string | null;
+  /** 目录里的类型（后端按目录回填；覆盖文件里的自定义项没有） */
+  kind?: ConfigKind;
+  /** 归属服务（目录里的 `group.service`） */
+  service?: string | null;
+  /** 改了要重启哪个服务 */
+  restart_required?: string | null;
+}
+
+/**
+ * 覆盖文件里有、**配置目录里没有**的项 —— 也就是用户在覆盖文件里自己加的变量。
+ *
+ * `value` 目前与 `raw` 相同，都是字符串（后端不解析自定义项的类型）。
+ */
+export interface ConfigExternalValue {
+  name: string;
+  raw: string;
+  value: string;
 }
 
 export interface ConfigValuesResponse extends ConsoleEnvelope {
   overrides_file: string;
   values: Record<string, ConfigValueTriple>;
+  /** 覆盖文件里的总条数（含自定义项） */
+  overrides_count?: number;
+  /** 覆盖文件里有、配置目录里没有的项 */
+  external?: ConfigExternalValue[];
 }
 
 /** `GET /config/values` */
@@ -243,14 +266,32 @@ export interface ConfigSaveResponse extends ConsoleEnvelope {
   changed: ConfigChange[];
   restart_required: string[];
   overrides_file: string;
+  /** 目录里没有的变量名（`allow_unknown` 为假时不会写入） */
+  unknown?: string[];
+  /** 本次**新写入**且不在目录里的名字 */
+  added?: string[];
+  /** 本次改动过的、不在目录里的名字 → 前端提示"不确定哪个服务会读它" */
+  unknown_changed?: string[];
+  overrides_count?: number;
+  previous_count?: number;
+}
+
+export interface SaveConfigValuesOptions {
+  /**
+   * `true` → 目录里没有的变量名**也照写**（「Setting」页的自定义配置项用它）。
+   *
+   * 缺省 / `false`：照旧进响应里的 `unknown` 且不落盘 —— 这时请求体里不带
+   * `allow_unknown`，保证既有页面的请求与后端行为完全不变。
+   */
+  allowUnknown?: boolean;
 }
 
 /** `POST /config/values`（传 `null` 表示删除该覆盖） */
-export function saveConfigValues(values: Record<string, unknown>) {
+export function saveConfigValues(values: Record<string, unknown>, options: SaveConfigValuesOptions = {}) {
   return consoleRequest<ConfigSaveResponse>({
     url: '/config/values',
     method: 'post',
-    data: { values }
+    data: options.allowUnknown ? { values, allow_unknown: true } : { values }
   });
 }
 

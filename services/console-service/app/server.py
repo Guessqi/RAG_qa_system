@@ -278,7 +278,8 @@ class Handler(BaseHTTPRequestHandler):
         changes = payload.get("values")
         if not isinstance(changes, dict) or not changes:
             raise ApiError("bad_request", "需要 {\"values\": {变量名: 值或 null}}")
-        result = apply_changes(changes)
+        # allow_unknown=true 时允许写入目录里没有的自定义配置项（Setting 页用）
+        result = apply_changes(changes, allow_unknown=bool(payload.get("allow_unknown")))
         self._ok(**result)
 
     def _h_reset(self, _path: str, _query: dict[str, Any]) -> None:

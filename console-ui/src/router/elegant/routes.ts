@@ -111,6 +111,24 @@ export const generatedRoutes: GeneratedRoute[] = [
         }
       },
       {
+        name: 'ingest_settings',
+        path: '/ingest/settings',
+        component: 'view.ingest_settings',
+        meta: {
+          title: 'ingest_settings',
+          i18nKey: 'route.ingest_settings'
+        }
+      },
+      {
+        name: 'ingest_switches',
+        path: '/ingest/switches',
+        component: 'view.ingest_switches',
+        meta: {
+          title: 'ingest_switches',
+          i18nKey: 'route.ingest_switches'
+        }
+      },
+      {
         name: 'ingest_upload',
         path: '/ingest/upload',
         component: 'view.ingest_upload',

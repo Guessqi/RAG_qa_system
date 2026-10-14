@@ -231,7 +231,9 @@ const local: App.I18n.Schema = {
     ingest_filter: '过滤字段',
     ingest_chunking: '切片 Token',
     ingest_endpoints: '接口设置',
-    ingest_dictionary: '数据字典'
+    ingest_dictionary: '数据字典',
+    ingest_switches: '开关',
+    ingest_settings: 'Setting'
   },
   page: {
     login: {

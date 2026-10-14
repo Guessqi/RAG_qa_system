@@ -144,10 +144,29 @@
 {
   "ok": true,
   "changed": [{ "name": "CHUNKING_MAX_CHARACTERS", "from": 600, "to": 900 }],
+  "unchanged": [],
+  "unknown": [],
+  "added": [],
+  "unknown_changed": [],
   "restart_required": ["parse"],
-  "overrides_file": "D:\\...\\.console\\overrides.env"
+  "overrides_file": "D:\\...\\.console\\overrides.env",
+  "overrides_count": 1,
+  "previous_count": 0
 }
 ```
+
+**新增自定义配置项**（Setting 页用）：请求体加 `"allow_unknown": true`，
+目录里**没有**的变量名也照写。
+
+```json
+{ "values": { "MY_CUSTOM_FLAG": "1" }, "allow_unknown": true }
+```
+
+* `allow_unknown` 缺省/`false` 时是**旧行为**：未知变量只收进 `unknown`、**不写**
+* `added` = 本次**新写入**的、目录外的变量名
+* `unknown_changed` = 本次动过的、目录外的变量名。**这类变量推不出该重启哪个服务**
+  （`restart_required` 为空），前端应提示"不确定哪个服务会读它，建议重启全部受管服务"
+* 删除自定义项：照旧传 `null`（仍需 `allow_unknown: true`）
 
 ### `POST /config/reset`
 
