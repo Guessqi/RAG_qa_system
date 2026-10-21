@@ -41,6 +41,20 @@ TABLE_HTML_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 这些键只为 embedding 生成（dense 输入兜底），构造完 embedding_text 后
+# 立即从 metadata 移除，**不进入落库**：
+#   1) 主服务 ingest_metadata.LIGHT_METADATA_FIELDS 未放行这些键；
+#   2) METADATA_TEXT_LIMITS 默认上限 500 字，放行也会被截断。
+# 如需落库，必须两仓同时放行并给出长度上限（见修改文档 3.2.3）。
+_EMBEDDING_ONLY_TABLE_METADATA_KEYS = (
+    'table_markdown',
+    'table_markdown_version',
+    'table_markdown_row_count',
+    'table_markdown_column_count',
+    'table_has_merged_cells',
+    'table_merged_cell_count',
+)
+
 
 def _is_sheet_marker(item: Dict[str, Any]) -> bool:
     """判断元素是否为合成的 Excel 工作表边界标记。"""
@@ -127,73 +141,6 @@ def chunk_items(
 
     output.extend(_chunk_pending(pending, opts))
     return _attach_context(_renumber_items(output), opts)
-
-
-def iter_chunk_items(
-    items: Iterable[Dict[str, Any]],
-    options: Optional[ChunkOptions] = None,
-) -> Iterator[Dict[str, Any]]:
-    """长文档流式切片入口：从迭代器读取元素，分批切片后统一附加上下文。
-
-    与 chunk_items 的区别仅在输入方式：元素按图片边界分段消费，
-    不再先把全部原始元素复制成列表；段内切片规则、最终顺序和前后文
-    生成方式与 chunk_items 完全一致，两张入口产出的 chunk 可对齐。
-    """
-
-    opts = options or ChunkOptions.from_config()
-
-    if not opts.enabled:
-        normalized = _drop_sheet_markers(
-            normalize_item(item) for item in items
-        )
-        yield from _attach_context(_renumber_items(normalized), opts)
-        return
-
-    output: List[Dict[str, Any]] = []
-    pending: List[Dict[str, Any]] = []
-
-    for raw_item in items:
-        item = normalize_item(raw_item)
-        if _is_sheet_marker(item):
-            # 与 chunk_items 一致：工作表边界断开 pending，标记不入块。
-            output.extend(_chunk_pending(pending, opts))
-            pending = []
-            continue
-
-        if is_image_item(item):
-            # 图片是天然分段边界，与 chunk_items 保持一致
-            output.extend(_chunk_pending(pending, opts))
-            pending = []
-            output.extend(_chunk_pending([item], opts, image_only=True))
-            continue
-
-        if _is_md_code_item(item):
-            output.extend(_chunk_pending(pending, opts))
-            pending = []
-            output.extend(_chunk_pending([item], opts))
-            continue
-
-        expanded = _expand_table_structures([item], opts)
-        if expanded and all(
-            _is_table_adaptive_item(sub) for sub in expanded
-        ):
-            output.extend(_chunk_pending(pending, opts))
-            pending = []
-            output.extend(
-                _chunk_pending(
-                    expanded,
-                    opts,
-                    table_adaptive_fallback=True,
-                )
-            )
-            continue
-
-        pending.extend(expanded)
-
-    output.extend(_chunk_pending(pending, opts))
-
-    # 最终顺序确定后才能生成 prev/next、caption 与 section_path
-    yield from _attach_context(_renumber_items(output), opts)
 
 
 def _chunk_pending(
@@ -448,12 +395,15 @@ def _attach_context(
             if header_text:
                 metadata['table_header_text'] = header_text
 
-            # 每个最终表格 chunk 都根据自身 HTML 生成 Markdown。
-            # TableChunk 拆分后，text_as_html 已经包含续块表头，
-            # 因此 Markdown 也只描述当前 chunk，不会错误拼接其他分块。
-            markdown_fields = build_table_markdown_fields(item)
-            if markdown_fields:
-                metadata.update(markdown_fields)
+            # table_markdown 系列是 embedding 中间量：
+            # _build_embedding_text 只在「没有 table_text」时才用它兜底
+            # （见本文件 content_type == 'table' 分支）。
+            # 表格 chunk 正常都带非空 table_text（主服务对表格强制校验），
+            # 因此这里按需生成，避免无谓开销；生成后立即丢弃，不落库。
+            if not str(metadata.get('table_text') or '').strip():
+                markdown_fields = build_table_markdown_fields(item)
+                if markdown_fields:
+                    metadata.update(markdown_fields)
 
         metadata['context'] = context
         item['embedding_text'] = _build_embedding_text(
@@ -469,14 +419,8 @@ def _attach_context(
                     context.get('next_text_head'),
                 )
 
-        for key in (
-            'table_markdown',
-            'table_markdown_version',
-            'table_markdown_row_count',
-            'table_markdown_column_count',
-            'table_has_merged_cells',
-            'table_merged_cell_count',
-        ):
+        # 只为 embedding 存在的键，构造完 embedding_text 后统一移除。
+        for key in _EMBEDDING_ONLY_TABLE_METADATA_KEYS:
             metadata.pop(key, None)
 
     _validate_table_headers(items)

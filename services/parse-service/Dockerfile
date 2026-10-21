@@ -14,6 +14,7 @@ RUN export http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY no_proxy=$NO_PROXY &&
     gcc \
     libreoffice-writer \
     libreoffice-impress \
+    libreoffice-draw \
     imagemagick \
     fonts-noto-cjk \
     rpm \

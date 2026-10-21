@@ -16,6 +16,10 @@ from app.core.img_service import vlm_client
 from app.core.pdf_service import pdf_figures
 from app.core.utils import config
 import time
+from app.core.img_service.image_uploader import (
+                get_upload_document_id,
+            )
+from app.core.pdf_service.image_queue import PdfImageTaskQueue
 
 
 logger = logging.getLogger(__name__)
@@ -52,10 +56,6 @@ class PdfPageBatchProcessor:
         page_vlm_used = 0
         image_queue = None
         if config.PDF_IMAGE_QUEUE_ENABLED and config.PDF_FIGURE_ENABLED:
-            from app.core.img_service.image_uploader import (
-                get_upload_document_id,
-            )
-            from app.core.pdf_service.image_queue import PdfImageTaskQueue
 
             image_queue = PdfImageTaskQueue(
                 source_path=pdf_path,

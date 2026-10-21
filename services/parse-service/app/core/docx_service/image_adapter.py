@@ -14,8 +14,7 @@ from app.core.img_service.image_queue_models import (
     ImageAssetResult,
     ImageOccurrence,
 )
-
-from .exceptions import DocxImageError, DocxVisualUnsupportedError
+from .exceptions import DocxImageError, DocxVisualRasterError
 from .long_document import DocxLongDocAttempt, record_blob_ref
 
 logger = logging.getLogger(__name__)
@@ -44,8 +43,10 @@ class DocxImageAdapter(ImageQueueAdapter):
 
     def should_process(self, ref: Dict[str, Any]) -> bool:
         if ref.get("unresolved_visual"):
-            raise DocxVisualUnsupportedError(
-                f"DOCX 图形无法由原生解析器提取: part={ref.get('part_name')}"
+            return self._image_processor.handle_unresolved_visual(
+                ref,
+                self._image_state,
+                source_path=self._source_path,
             )
         return bool(self._image_processor.should_process(ref))
 
@@ -230,6 +231,10 @@ class DocxImageAdapter(ImageQueueAdapter):
             )
 
     def make_error(self, error: BaseException) -> BaseException:
+        if isinstance(error, DocxVisualRasterError):
+            return DocxVisualRasterError(str(error))
+        if isinstance(error, DocxImageError):
+            return DocxImageError(str(error))
         return DocxImageError(str(error))
 
 

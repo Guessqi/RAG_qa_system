@@ -24,6 +24,10 @@ _HEADING_RE = re.compile(
 _FENCE_RE = re.compile(
     r"^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^\r\n]*)$"
 )
+# 保留 tab / LF / CR；其余 C0 控制字符会在 HTML 解析阶段造成截断或异常。
+_MARKDOWN_CONTROL_CHARS_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f]"
+)
 
 _ENCODINGS = (
     "utf-8-sig",
@@ -56,6 +60,18 @@ def decode_markdown(md_path: str) -> str:
         except UnicodeDecodeError as ex:
             last_error = ex
     raise ValueError(f"无法识别 Markdown 编码: {md_path}") from last_error
+
+
+def sanitize_markdown_text(text: str) -> str:
+    """移除会破坏 HTML 解析的不可见控制字符。
+
+    Markdown 数据字典等文件可能包含 NUL (`\x00`)。partition_md 会先把
+    Markdown 转成 HTML，再交给 partition_html / lxml 解析，而 lxml 遇到
+    NUL 时会提前停止消费后续 HTML，表现为“文档只解析到一半”。
+
+    这里仅移除 C0 控制字符，保留制表、换行和回车，不改变正常 Markdown 排版。
+    """
+    return _MARKDOWN_CONTROL_CHARS_RE.sub("", str(text or ""))
 
 
 def normalize_tables(text: str) -> str:
@@ -291,6 +307,7 @@ __all__ = [
     "MD_IMAGE_MARKER_RE",
     "build_image_marker",
     "decode_markdown",
+    "sanitize_markdown_text",
     "extract_images_with_markers",
     "normalize_tables",
     "scan_code_fences",

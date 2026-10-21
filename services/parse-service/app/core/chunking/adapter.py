@@ -173,13 +173,29 @@ def element_to_item(
             metadata['text_as_html'] = text_as_html
             text = str(text_as_html)
 
-        table_id = getattr(element.metadata, 'table_id', None)
-        chunk_index = getattr(element.metadata, 'chunk_index', None)
+        # 官方 TableChunk 会给每张表生成一个随机 UUID 写进 table_id
+        # （unstructured/chunking/base.py 的 _make_table_chunks），它只在本次
+        # 切片内串联同一张表的续块，每次运行都会变化，不能当作表身份。
+        # 这里保留解析器给出的稳定 table_id（如 md-table-3），官方 id 另存
+        # 一份，兼顾稳定身份与按官方 id 回溯原始表的能力。
+        official_table_id = str(
+            getattr(element.metadata, 'table_id', None) or ''
+        ).strip()
+        if official_table_id:
+            metadata['table_chunk_group_id'] = official_table_id
+
+        table_id = str(metadata.get('table_id') or '').strip()
         if not table_id:
+            # structured_table.id 由 page/table_index 或表格内容指纹生成，
+            # 稳定且唯一，优先于官方随机 UUID 作为表身份。
             structured_table = metadata.get('structured_table') or {}
-            table_id = structured_table.get('id')
+            table_id = str(structured_table.get('id') or '').strip()
+        if not table_id:
+            table_id = official_table_id
         if table_id:
             metadata['table_id'] = table_id
+
+        chunk_index = getattr(element.metadata, 'chunk_index', None)
         if chunk_index is not None:
             metadata['chunk_index'] = int(chunk_index)
 

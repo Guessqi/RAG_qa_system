@@ -149,6 +149,7 @@ class DocxService:
                 "element_count": len(items),
                 "image_count": image_state.image_index,
                 "image_asset_count": image_state.image_asset_count,
+                "unresolved_visual_count": image_state.unresolved_visual_count,
                 "long_doc_mode": getattr(
                     self._native_parser, "last_long_doc_mode", False
                 ),

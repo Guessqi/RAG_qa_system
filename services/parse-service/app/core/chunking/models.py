@@ -40,13 +40,11 @@ class ChunkOptions:
     table_column_group_min_columns: int = 30
     table_column_group_max_header_chars: int = 280
     table_column_group_key_columns: tuple[str, ...] = ()
-    table_column_group_prefixes: tuple[str, ...] = ()
     table_column_group_drop_empty_columns: bool = True
     table_column_group_drop_empty_rows: bool = True
     table_long_min_rows: int = 100
     table_long_row_batch_enabled: bool = True
     table_long_row_batch_size: int = 500
-    table_long_row_target_chars: int = 600
     table_long_row_split_oversized: bool = True
     table_adaptive_max_enabled: bool = True
     table_max_characters: int = 2000
@@ -176,14 +174,6 @@ class ChunkOptions:
                 )
                 or ()
             ),
-            table_column_group_prefixes=tuple(
-                getattr(
-                    config,
-                    'CHUNKING_TABLE_COLUMN_GROUP_PREFIXES',
-                    (),
-                )
-                or ()
-            ),
             table_column_group_drop_empty_columns=bool(
                 getattr(
                     config,
@@ -214,17 +204,6 @@ class ChunkOptions:
                         500,
                     )
                     or 500
-                ),
-            ),
-            table_long_row_target_chars=max(
-                80,
-                int(
-                    getattr(
-                        config,
-                        'CHUNKING_TABLE_LONG_ROW_TARGET_CHARS',
-                        600,
-                    )
-                    or 600
                 ),
             ),
             table_long_row_split_oversized=bool(

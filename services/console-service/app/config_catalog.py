@@ -50,7 +50,20 @@ class ServiceSource:
         return PROJECT_ROOT / self.rel_path
 
     def paths(self) -> list[Path]:
-        return [PROJECT_ROOT / rel for rel in (self.rel_path, *self.extra_paths)]
+        """要扫的文件列表。
+
+        ``rel_path`` **可以是文件也可以是目录**。源仓库在 10-21 把解析服务那个
+        1100 行的 ``app/core/utils/config.py`` 拆成了 ``config/`` 包（14 个模块），
+        所以必须支持目录 —— 否则解析服务的开关会一个都抽不到。
+        """
+        result: list[Path] = []
+        for rel in (self.rel_path, *self.extra_paths):
+            target = PROJECT_ROOT / rel
+            if target.is_dir():
+                result.extend(sorted(target.rglob("*.py")))
+            elif target.is_file():
+                result.append(target)
+        return result
 
 
 SOURCES: tuple[ServiceSource, ...] = (
@@ -64,8 +77,11 @@ SOURCES: tuple[ServiceSource, ...] = (
     ServiceSource(
         "parse",
         "解析服务",
-        "services/parse-service/app/core/utils/config.py",
+        # ⚠️ 10-21 起这里是**目录**：源仓库把 1100 行的 `app/core/utils/config.py`
+        # 拆成了 `config/` 包（14 个模块）。旧的单文件路径留作回退。
+        "services/parse-service/app/core/utils/config",
         "parse",
+        ("services/parse-service/app/core/utils/config.py",),
     ),
     ServiceSource(
         "filter",

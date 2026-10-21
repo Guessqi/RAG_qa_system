@@ -1,12 +1,12 @@
 import logging
 import os
-import re
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from unstructured.partition.xlsx import partition_xlsx
 
+from app.core.chunking.table_header import ensure_table_header_html
 from app.core.pdf_service.table_structure import table_element_to_structure
 from app.core.utils import config
 
@@ -19,37 +19,13 @@ from .xlsx_repair import (
     repair_workbook_sqref,
 )
 
+from app.core.img_service.image_uploader import (
+            get_upload_document_id,
+        )
+
+from .image_queue import XlsxImageTaskQueue
+
 logger = logging.getLogger(__name__)
-
-_TABLE_OPEN_RE = re.compile(r"<table\b[^>]*>", re.I)
-_ROW_RE = re.compile(r"<tr\b[^>]*>.*?</tr>", re.S | re.I)
-
-
-def _ensure_table_header_html(html: str) -> str:
-    """把表格首行包装成 <thead>，让官方 chunker 能识别并重复表头。
-
-    partition_xlsx 交给我们的 text_as_html 已经经过 HtmlTable 归一化：
-    <thead> 被拆掉、<th> 被改成 <td>，导致 repeat_table_headers 失效。
-    这里按「首行即表头」的业务约定重新补回表头语义。
-    """
-    if not html or "<table" not in html.lower():
-        return html
-    if "<thead" in html.lower():
-        return html
-
-    table_match = _TABLE_OPEN_RE.search(html)
-    row_match = _ROW_RE.search(html)
-    if not table_match or not row_match:
-        return html
-    if row_match.start() < table_match.end():
-        return html
-
-    header_row = row_match.group(0)
-    header_row = re.sub(r"<td\b", "<th", header_row, flags=re.I)
-    header_row = re.sub(r"</td\s*>", "</th>", header_row, flags=re.I)
-    thead = f"<thead>{header_row}</thead>"
-    return html[: row_match.start()] + thead + html[row_match.end():]
-
 
 
 class ExcelService:
@@ -337,7 +313,7 @@ class ExcelService:
             text_as_html = getattr(metadata, "text_as_html", None)
             if text_as_html:
                 if config.XLSX_TABLE_FIRST_ROW_AS_HEADER:
-                    return _ensure_table_header_html(text_as_html)
+                    return ensure_table_header_html(text_as_html)
                 return text_as_html
             cells = getattr(element, "cells", None)
             if cells:
@@ -511,7 +487,9 @@ class ExcelService:
     ) -> List[Dict[str, Any]]:
         """按顺序处理图片引用；队列开启时走统一图片队列。
 
-        队列只接通过过滤的图片；被跳过的仍按原逻辑产出占位元素。
+        过滤只在 XlsxImageAdapter.should_process() 中执行一次。
+        队列拒绝图片时会返回空列表，调用方必须补占位元素，
+        否则图片会被静默丢弃。
         """
         if not refs:
             return []
@@ -524,12 +502,6 @@ class ExcelService:
                 source_path=source_path,
             )
 
-        from app.core.img_service.image_uploader import (
-            get_upload_document_id,
-        )
-
-        from .image_queue import XlsxImageTaskQueue
-
         queue = XlsxImageTaskQueue(
             image_processor=self._image_processor,
             state=state,
@@ -541,21 +513,11 @@ class ExcelService:
             stop_on_error=bool(config.IMAGE_QUEUE_STOP_ON_ERROR),
         )
 
-        # 每个 ref 对应一项：跳过的是现成占位元素，通过的是待 resolve 的 task_id。
+        # 每项要么是被过滤图片的占位元素，要么是待 resolve 的 task_id。
         ordered: List[Any] = []
         submit_index = 0
         try:
             for ref in refs:
-                if not self._image_processor.should_recognize(
-                    ref, state, options
-                ):
-                    ordered.append(self._build_image_placeholder(
-                        ref=ref,
-                        source_path=source_path,
-                        idx=len(ordered),
-                    ))
-                    continue
-
                 items = queue.submit(
                     {
                         "image_ref": ref,
@@ -565,6 +527,17 @@ class ExcelService:
                     context=self._image_occurrence_context(ref),
                     order_key=f"{ref.sheet_index:05d}:{ref.order:08d}",
                 )
+
+                if not items:
+                    placeholder = self._build_image_placeholder(
+                        ref=ref,
+                        source_path=source_path,
+                        idx=len(ordered),
+                    )
+                    if placeholder is not None:
+                        ordered.append(placeholder)
+                    continue
+
                 submit_index += 1
                 for placeholder in items:
                     metadata = placeholder.get("metadata") or {}

@@ -479,9 +479,10 @@ def _build_group_item(
             'text_as_html': html_text,
         }
     )
-    # 原始表的官方 table_id / chunk_index 不能复用：官方 chunker 会为
-    # 每个投影子表分别生成新的 table_id，表头校验按新 table_id 聚合。
-    metadata.pop('table_id', None)
+    # 官方 chunker 会给每个投影子表生成随机 UUID 作为 table_id，每次运行都会
+    # 变化。这里显式给出「父表 + 分组」的确定性 id：每个投影子表仍然各自成组
+    # （表头校验按新 table_id 聚合），同时保证重复解析同一份文档时 id 稳定。
+    metadata['table_id'] = f'{parent_table_id}:{group_id}'
     metadata.pop('chunk_index', None)
     metadata.pop('num_carried_over_header_rows', None)
 

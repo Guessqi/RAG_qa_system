@@ -18,6 +18,10 @@ class DocxImageError(DocxParseError):
     """DOCX 图片 OCR、VLM 或上传失败，禁止转 PDF，直接拒绝。"""
 
 
+class DocxVisualRasterError(DocxImageError):
+    """DOCX 内嵌 EMF/WMF 局部栅格化失败，禁止转 PDF。"""
+
+
 class DocxEmbeddedObjectError(DocxParseError):
     """DOCX 内嵌对象解析、预览图兜底或上传失败，默认禁止静默丢失。"""
 

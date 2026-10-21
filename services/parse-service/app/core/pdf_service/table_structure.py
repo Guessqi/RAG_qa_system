@@ -95,6 +95,35 @@ def _normalize_for_match(value: str) -> str:
 def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
+
+def _structured_table_id(
+    metadata: Dict[str, Any],
+    raw_html: str,
+    element_id: Any = None,
+) -> str:
+    """生成结构化表格 id。
+
+    优先使用解析器给的稳定 table_id（如 Markdown 的 md-table-3）。没有 page /
+    table_index 时（Markdown、部分 Excel），原来的 ``tbl_0_0`` 会让文档内所有
+    表格撞成同一个 id；这里改用「元素序号 + 表格内容指纹」兜底，既保证同一份
+    文档里内容相同的两张表不会撞，又保证重复解析时 id 可复现。
+    """
+    existing = str(metadata.get("table_id") or "").strip()
+    if existing:
+        return existing
+
+    page = metadata.get("page") or 0
+    table_index = metadata.get("table_index")
+    if table_index is not None:
+        return f"tbl_{page}_{table_index}"
+
+    digest = _sha256(raw_html)[:12]
+    source = str(element_id or "").strip()
+    if source:
+        return f"tbl_{page}_{source}_{digest}"
+    return f"tbl_{page}_{digest}"
+
+
 def _strip_html_wrapper(value: str) -> str:
     """剥掉表格 HTML 外层的 <html><body> 包装，从 <table 开始。"""
     raw = value or ''
@@ -302,7 +331,7 @@ def table_element_to_structure(
             raw_ocr_text = ocr_text
 
     bbox = metadata.get("bbox")
-    table_id = f"tbl_{metadata.get('page') or 0}_{metadata.get('table_index') or 0}"
+    table_id = _structured_table_id(metadata, raw_html, item.get("element_id"))
     search_text = " ".join(
         cell.get("text") or ""
         for row in rows

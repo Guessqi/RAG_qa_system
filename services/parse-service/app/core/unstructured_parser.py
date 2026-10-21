@@ -44,6 +44,8 @@ from app.core.md_service import (
 
 from app.core.excel_service import ExcelService
 from app.core.ppt_service import PptService
+from app.core.txt_service import TxtService
+from app.core.csv_service import CsvService
 
 
 logger = logging.getLogger(__name__)
@@ -59,6 +61,8 @@ class UnstructuredParser(BaseParser):
         self._excel_service = ExcelService()
         self._pdf_page_batch = PdfPageBatchProcessor()
         self._ppt_service = PptService()
+        self._txt_service = TxtService()
+        self._csv_service = CsvService()
 
     def parse(
         self,
@@ -95,6 +99,22 @@ class UnstructuredParser(BaseParser):
             items = self._finalize_items(items)
             return self._apply_ppt_chunking(items)
 
+        if suffix == ".txt":
+            items = self._txt_service.parse(
+                str(p),
+                source_filename=source_filename,
+            )
+            items = self._finalize_items(items)
+            return self._apply_chunking(items, strict=True)
+
+        if suffix == ".csv":
+            items = self._csv_service.parse(
+                str(p),
+                source_filename=source_filename,
+            )
+            items = self._finalize_items(items)
+            return self._apply_chunking(items, strict=True)
+
         if suffix == ".md":
             raw_items = self._markdown_service.parse(
                 str(p),
@@ -102,8 +122,6 @@ class UnstructuredParser(BaseParser):
             )
             items = self._finalize_items(raw_items)
             return self._apply_markdown_chunking(items, strict=True)
-        elif suffix == ".txt":
-            elements = partition_text(filename=str(p),infer_table_structure=False)
         elif suffix in {".xlsx", ".xls"}:
             # Excel 已增加宽表列分组和异常表自适应兜底；strict=True 表示
             # 切片失败时直接报错，禁止静默回退成未切片的原始大表。
@@ -117,16 +135,6 @@ class UnstructuredParser(BaseParser):
                 items,
                 strict=True,
             )
-        # elif suffix in {".png", ".jpg", ".jpeg", ".tiff", ".bmp"}:
-        #     elements = partition_image(filename=str(p),infer_table_structure=False)
-        # elif suffix == ".pdf":
-        #     # 使用 fast 策略避免 spaCy 模型下载问题
-        #     elements = partition_pdf(filename=str(p), strategy="fast",infer_table_structure=False)
-        # elif suffix == ".doc":
-        #     elements = partition_doc(filename=str(p),infer_table_structure=False)
-        # elif suffix == ".docx":
-        #     # 移除 hi_res 策略，使用默认解析 安装插件存在问题
-        #     elements = partition_docx(filename=str(p),infer_table_structure=False)
         else:
             elements = partition_text(filename=str(p),infer_table_structure=False)
 
@@ -343,7 +351,7 @@ class UnstructuredParser(BaseParser):
                 continue
 
             etype = getattr(e, "element_type", None) or getattr(e, "__class__", type(e)).__name__
-            content_type = self._classify_element(e, text)
+            content_type = self._classify_element(e, text, detect_code=False)
             if content_type == "table":
                 text = self._enhance_table(e, text)
 
@@ -451,6 +459,9 @@ class UnstructuredParser(BaseParser):
         )
 
         out = [entry[0] for entry in entries]
+
+        # PDF 不对外提供 code 类型，统一按正文继续排序、合并和切片。
+        out = self._normalize_pdf_code_items(out)
 
         # 先删除页眉页脚，避免它们夹在跨页续句之间。
         out = self._drop_header_footer(out)
@@ -718,7 +729,42 @@ class UnstructuredParser(BaseParser):
             metadata["chunking_owner"] = "unstructured_parser"
         return result
 
-    def _classify_element(self, e, text: str) -> str:
+    def _normalize_pdf_code_items(
+        self,
+        items: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """移除 PDF 的 code 类型，同时保留元素文本与顺序。"""
+        for item in items:
+            content_type = str(item.get('content_type') or '').strip().lower()
+            item_type = str(item.get('type') or '').strip().lower()
+            metadata = item.get('metadata')
+            block_label = (
+                str(metadata.get('block_label') or '').strip().lower()
+                if isinstance(metadata, dict)
+                else ''
+            )
+
+            if (
+                content_type not in {'code', 'codesnippet'}
+                and item_type not in {'code', 'codesnippet'}
+                and block_label not in {'code', 'codesnippet'}
+            ):
+                continue
+
+            item['content_type'] = 'text'
+            item['type'] = 'NarrativeText'
+
+            if isinstance(metadata, dict) and block_label in {'code', 'codesnippet'}:
+                metadata['block_label'] = 'text'
+
+        return items
+
+    def _classify_element(
+        self,
+        e,
+        text: str,
+        detect_code: bool = True,
+    ) -> str:
         """处理内容分类"""
         cname = str(e.__class__.__name__).lower()
         text_lower = text.lower()
@@ -732,7 +778,7 @@ class UnstructuredParser(BaseParser):
             return "table"
 
         # code
-        if any(keyword in text_lower for keyword in [
+        if detect_code and any(keyword in text_lower for keyword in [
             "def ", "class ", "import ", "public ", "function ", "{", "};"
         ]):
             return "code"

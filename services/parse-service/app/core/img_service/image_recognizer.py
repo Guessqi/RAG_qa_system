@@ -42,24 +42,52 @@ def _merge_ocr_text(ocr_items: List[Dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
-def _pick_content_type(ocr_items: List[Dict[str, Any]], vlm_result: Optional[Dict[str, Any]]) -> str:
-    """按 2.2 的优先级决定合并元素的 content_type。
+def _has_ocr_table_block(ocr_items: List[Dict[str, Any]]) -> bool:
+    """OCR 是否返回过真正的 table 块。"""
+    for item in ocr_items or []:
+        if str(item.get('content_type') or '').lower() == 'table':
+            return True
+    return False
 
-    表格判定优先：表格需要进 table collection（切片参数更宽松），
-    若判成 image/text 会走 512 字切片，长表格会被切碎。
+
+def _pick_content_type(ocr_items: List[Dict[str, Any]], vlm_result: Optional[Dict[str, Any]]) -> str:
+    """按 OCR 优先、VLM 兜底的规则决定合并元素的 content_type。
+
+    table 是强类型，必须由 OCR 提供 table 块后才允许输出。
+    VLM 单独判定为 table 时，只把它当语义提示，不升级为正式 table：
+    - OCR 有 image 块：降级为 image；
+    - 否则降级为 text。
+
+    这样可以避免“VLM 觉得像表格，但 OCR 没有表格结构”的结果进入 table
+    collection，导致入库侧缺少 HTML 表格而被拒绝。
     """
-    for item in ocr_items:
-        if item.get('content_type') == 'table':
-            return 'table'
+    if _has_ocr_table_block(ocr_items):
+        return 'table'
 
     if vlm_result:
-        return vlm_client.type_to_content_type(vlm_result)
+        vlm_content_type = vlm_client.type_to_content_type(vlm_result)
+        if vlm_content_type == 'table':
+            for item in ocr_items or []:
+                if str(item.get('content_type') or '').lower() == 'image':
+                    logger.warning(
+                        "VLM 判定为 table，但 OCR 未返回 table 块，"
+                        "降级为 image"
+                    )
+                    return 'image'
+
+            logger.warning(
+                "VLM 判定为 table，但 OCR 未返回 table 块，"
+                "降级为 text"
+            )
+            return 'text'
+
+        return vlm_content_type
 
     # 没有 VLM 结果时，这里的内容只可能来自 OCR。
     # 原来直接返回 config.VLM_CONTENT_TYPE（默认 'image'），会把一段纯文字
     # 塞进图像库，文本检索永远命中不到，metadata 里却还写着 source='ocr+vlm'
-    for item in ocr_items:
-        if item.get('content_type') == 'image':
+    for item in ocr_items or []:
+        if str(item.get('content_type') or '').lower() == 'image':
             return 'image'
 
     return 'text'
@@ -100,6 +128,19 @@ def merge(
         vlm_body = f'说明：{vlm_description}'
 
     content_type = _pick_content_type(ocr_items, vlm_result)
+
+    vlm_content_type = (
+        vlm_client.type_to_content_type(vlm_result)
+        if vlm_result
+        else ''
+    )
+    content_type_downgraded_from = None
+    if (
+        vlm_content_type == 'table'
+        and content_type != 'table'
+        and not _has_ocr_table_block(ocr_items)
+    ):
+        content_type_downgraded_from = 'table'
 
     # 表格优先保留 OCR 的结构化 HTML/Markdown。
     # 其他图片优先使用 VLM 转写，其次使用 OCR，最后使用 VLM 描述。
@@ -163,6 +204,12 @@ def merge(
         'vlm_decision_reason': vlm_decision_reason or None,
         'source': source,
         'text_section': text_section,
+        'content_type_downgraded_from': content_type_downgraded_from,
+        'content_type_downgrade_reason': (
+            'vlm_table_without_ocr_table_block'
+            if content_type_downgraded_from
+            else None
+        ),
     }
 
     if ocr_text:

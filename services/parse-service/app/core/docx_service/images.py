@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from docx.oxml.ns import qn
 
-from app.core.img_service import image_recognizer, image_uploader
+from app.core.img_service import image_recognizer, image_uploader, retry
 from app.core.img_service.image_uploader import (
     ImageDeleteError,
     ImageUploadError,
@@ -17,7 +17,8 @@ from app.core.img_service.image_uploader import (
 from app.core.img_service.vlm_client import VlmClientError
 from app.core.utils import config
 
-from .exceptions import DocxImageError
+from .exceptions import DocxImageError, DocxVisualRasterError
+from .visual_rasterizer import prepare_docx_image
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +42,14 @@ class DocxImageProcessor:
         """
         ignored = set(ignore_relationship_ids or ())
         refs: List[Dict[str, Any]] = []
+        drawing_rids: Set[str] = set()
         blips = paragraph._p.xpath(".//a:blip")
 
         for blip in blips:
             rid = blip.get(qn("r:embed"))
             if not rid or rid in ignored:
                 continue
+            drawing_rids.add(rid)
 
             rel = document.part.rels.get(rid)
             if rel is None or not hasattr(rel, "target_part"):
@@ -62,6 +65,36 @@ class DocxImageProcessor:
                 "content_type": part.content_type,
                 "width_px": width_px,
                 "height_px": height_px,
+            })
+
+        # VML 图片（WPS/旧版 Word）同样进入局部栅格化链路。
+        vml_image_data_xpath = (
+            ".//*[local-name()='imagedata' and "
+            "namespace-uri()='urn:schemas-microsoft-com:vml']"
+        )
+        for image_data in paragraph._p.xpath(vml_image_data_xpath):
+            rid = image_data.get(qn("r:id"))
+            if not rid:
+                try:
+                    rid = image_data.get(qn("o:relid"))
+                except (KeyError, ValueError):
+                    rid = None
+            if not rid or rid in ignored or rid in drawing_rids:
+                continue
+
+            rel = document.part.rels.get(rid)
+            if rel is None or not hasattr(rel, "target_part"):
+                continue
+
+            part = rel.target_part
+            refs.append({
+                "relationship_id": rid,
+                "blob": part.blob,
+                "part_name": str(part.partname),
+                "content_type": part.content_type,
+                "width_px": 0,
+                "height_px": 0,
+                "docx_image_source": "vml",
             })
 
         # 存在绘图对象但拿不到位图（EMF/WMF、SmartArt、Word 画布）
@@ -93,6 +126,29 @@ class DocxImageProcessor:
 
         return True
 
+    def handle_unresolved_visual(
+        self,
+        ref: Dict[str, Any],
+        state,
+        *,
+        source_path: str = "",
+    ) -> bool:
+        """记录无法局部栅格化的图形；禁止图片格式问题触发 PDF。"""
+        message = (
+            "DOCX 图形没有可提取的图片 relationship，无法执行局部栅格化: "
+            f"part={ref.get('part_name')}, source={source_path}"
+        )
+        unresolved_policy = str(
+            config.DOCX_UNRESOLVED_VISUAL_POLICY or ""
+        ).strip().lower()
+        if unresolved_policy == "error":
+            raise DocxImageError(message)
+
+        logger.error(message)
+        if state is not None:
+            state.record_unresolved_visual(message)
+        return False
+
     def should_recognize(self, ref, state) -> bool:
         """判断同步模式下的图片是否需要执行 OCR + VLM。"""
         if not self.should_process(ref):
@@ -113,15 +169,16 @@ class DocxImageProcessor:
         self,
         ref: Dict[str, Any],
         *,
+        data: bytes,
+        mime_type: str,
+        filename: str,
         document_id: str,
     ) -> Dict[str, Any]:
         """只把图片本体上传到主服务，失败按现有严格策略处理。"""
         upload_meta = image_uploader.upload_image(
-            data=ref.get("blob") or b"",
-            mime_type=ref.get("content_type"),
-            filename=Path(
-                ref.get("part_name") or "docx_image.png"
-            ).name,
+            data=data,
+            mime_type=mime_type,
+            filename=filename,
             source_type="docx_image",
             source_ref=str(ref.get("part_name") or ""),
             document_id=document_id,
@@ -184,32 +241,56 @@ class DocxImageProcessor:
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """识别一个图片资产，不关心它在文档中出现几次。"""
         if ref.get("unresolved_visual"):
-            from .exceptions import DocxVisualUnsupportedError
-
-            raise DocxVisualUnsupportedError(
-                f"DOCX 图形无法由原生解析器提取: part={ref.get('part_name')}"
+            self.handle_unresolved_visual(
+                ref,
+                None,
+                source_path=source_path,
             )
+            return [], {}
 
         if not self.should_process(ref):
             return [], {}
 
         upload_first = bool(config.IMAGE_UPLOAD_BEFORE_RECOGNIZE)
         source_ref = str(ref.get("part_name") or "")
-        suffix = Path(ref.get("part_name") or "").suffix.lower() or ".bin"
         upload_meta: Dict[str, Any] = {}
         temp_path: Optional[str] = None
         handled = False
+        vector_meta: Dict[str, Any] = {}
 
         try:
+            try:
+                prepared = prepare_docx_image(ref)
+            except DocxVisualRasterError as ex:
+                retry.record_failure(
+                    "rasterize",
+                    ex,
+                    source_type="docx_image",
+                    source_ref=source_ref,
+                )
+                raise
+
+            if prepared.converted:
+                vector_meta = {
+                    "docx_image_vector_converted": True,
+                    "docx_image_vector_source_suffix": prepared.source_suffix,
+                    "docx_image_vector_converter": prepared.converter,
+                    "docx_image_original_part": ref.get("part_name"),
+                    "docx_image_original_content_type": ref.get("content_type"),
+                }
+
             if upload_first:
                 upload_meta = self._upload_asset(
                     ref,
+                    data=prepared.data,
+                    mime_type=prepared.mime_type,
+                    filename=prepared.filename,
                     document_id=document_id,
                 )
 
-            fd, temp_path = tempfile.mkstemp(suffix=suffix)
+            fd, temp_path = tempfile.mkstemp(suffix=prepared.suffix)
             with os.fdopen(fd, "wb") as handle:
-                handle.write(ref["blob"])
+                handle.write(prepared.data)
 
             if upload_first:
                 recognized = image_recognizer.recognize_with_retry(
@@ -235,6 +316,9 @@ class DocxImageProcessor:
                     )
                 upload_meta = self._upload_asset(
                     ref,
+                    data=prepared.data,
+                    mime_type=prepared.mime_type,
+                    filename=prepared.filename,
                     document_id=document_id,
                 )
 
@@ -256,6 +340,12 @@ class DocxImageProcessor:
                     "image_engine": engine_source,
                 })
                 metadata.update(public_upload_meta)
+                metadata.update({
+                    "docx_image_content_type": ref.get("content_type"),
+                    "docx_image_effective_content_type": prepared.mime_type,
+                    "docx_image_effective_filename": prepared.filename,
+                })
+                metadata.update(vector_meta)
                 item.setdefault("doc_id", None)
                 item.setdefault("parent_id", None)
 
@@ -327,11 +417,12 @@ class DocxImageProcessor:
         context = context or {}
 
         if ref.get("unresolved_visual"):
-            from .exceptions import DocxVisualUnsupportedError
-
-            raise DocxVisualUnsupportedError(
-                f"DOCX 图形无法由原生解析器提取: part={ref.get('part_name')}"
+            self.handle_unresolved_visual(
+                ref,
+                state,
+                source_path=source_path,
             )
+            return []
 
         if not self.should_recognize(ref, state):
             return []

@@ -60,6 +60,10 @@ class ImageState:
     # 回退原因（fallback_required 为 True 时有效）。
     fallback_reason: Optional[str] = None
 
+    # 无可用图片 relationship、无法局部栅格化的图形统计。
+    unresolved_visual_count: int = 0
+    unresolved_visual_samples: List[str] = field(default_factory=list)
+
     def next_image_index(self) -> int:
         """分配下一个图片出现位置序号。"""
         current = self.image_index
@@ -76,6 +80,12 @@ class ImageState:
         if not self.fallback_required:
             self.fallback_required = True
             self.fallback_reason = reason
+
+    def record_unresolved_visual(self, reason: str) -> None:
+        """记录无法局部栅格化的图形；不触发 PDF 兜底。"""
+        self.unresolved_visual_count += 1
+        if len(self.unresolved_visual_samples) < 20:
+            self.unresolved_visual_samples.append(str(reason))
 
 
 @dataclass

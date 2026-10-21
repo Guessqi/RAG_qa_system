@@ -429,7 +429,10 @@ def _build_row_item(
             'table_header_text': header_text,
         }
     )
-    metadata.pop('table_id', None)
+    # 官方 chunker 会给每个行批次生成随机 UUID 作为 table_id，每次运行都会变化。
+    # 这里显式给出「父表 + 行批次」的确定性 id：每个批次仍然各自成组，同时保证
+    # 重复解析同一份文档时 id 稳定。
+    metadata['table_id'] = f'{parent_table_id}:row{batch_index}.{fragment_index}'
     metadata.pop('chunk_index', None)
     metadata.pop('num_carried_over_header_rows', None)
 

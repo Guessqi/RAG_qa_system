@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from unstructured.partition.md import partition_md
 from unstructured.partition.text import partition_text
 
+from app.core.chunking.table_header import ensure_table_header_html
 from app.core.utils import config
 
 from .images import MdImageProcessor
@@ -18,6 +19,7 @@ from .normalizer import (
     MD_IMAGE_MARKER_RE,
     decode_markdown,
     normalize_tables,
+    sanitize_markdown_text,
     scan_code_fences,
     scan_heading_lines,
 )
@@ -45,7 +47,7 @@ class MarkdownService:
         """解析 Markdown，返回正文、表格、代码块和图片元素。"""
         parse_options = options or MdParseOptions()
         base_dir = str(Path(md_path).resolve().parent)
-        raw_text = decode_markdown(md_path)
+        raw_text = sanitize_markdown_text(decode_markdown(md_path))
         normalized_text = raw_text
         if config.MD_TABLE_NORMALIZE_ENABLED:
             normalized_text = normalize_tables(raw_text)
@@ -292,6 +294,7 @@ class MarkdownService:
             table_html = self._table_html(element)
             if table_html:
                 table_html, _ = _strip_markers(table_html)
+                table_html = ensure_table_header_html(table_html)
                 metadata["text_as_html"] = table_html
                 text = table_html
             metadata["table_text"] = _html_to_text(text)
