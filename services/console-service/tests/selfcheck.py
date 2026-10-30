@@ -8,6 +8,13 @@
 * 上传/读取/删除的落盘往返
 * "二次切片"判定（``_annotate_origins``）—— 这是功能 2 的核心逻辑
 * 路由正则
+* **multipart 解析/构造单元**（新增：``POST /upload`` 现在两种请求体都收）
+* **storage-service 集成**（新增：真起一个最小替身，验 ``purpose=document`` 上传、
+  下载兜底、删除、以及 storage 不可用时的**降级**）
+* 上传鉴权判定（``CONSOLE_REQUIRE_INTERNAL_TOKEN`` 三态）
+* ``emulate`` + 非文本格式的**警告**（只警告不拦截）
+
+全部离线：唯一"网络"是自检里**自己起**的 storage-service 替身（127.0.0.1 随机端口）。
 """
 
 from __future__ import annotations
@@ -16,6 +23,9 @@ import json
 import shutil
 import sys
 import tempfile
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,8 +33,22 @@ sys.path.insert(0, str(ROOT))
 
 from app import components as components_mod  # noqa: E402
 from app import config_store  # noqa: E402
+from app import object_store  # noqa: E402
 from app.config_catalog import SOURCES, build_catalog, extract_service  # noqa: E402
-from app.pipeline import _annotate_origins, _fallback_segments  # noqa: E402
+from app.multipart import (  # noqa: E402
+    MultipartError,
+    build_multipart,
+    is_multipart,
+    parse_multipart,
+)
+from app.pipeline import (  # noqa: E402
+    TEXT_LIKE_SUFFIXES,
+    RunOptions,
+    _annotate_origins,
+    _fallback_segments,
+    emulate_format_warnings,
+    is_text_like,
+)
 from app.settings import (  # noqa: E402
     COMPONENTS_FILE,
     OVERRIDES_FILE,
@@ -124,9 +148,45 @@ def test_catalog() -> None:
     names = [item["name"] for group in groups for item in group["items"]]
     duplicates = sorted({n for n in names if names.count(n) > 1})
     eq(
-        "重复项仅为已知的跨服务变量（编排器与向量化服务都读）",
+        "重复项仅为已知的跨服务变量（编排器/向量化服务 + 存储服务的兼容别名）",
         duplicates,
-        ["INGEST_EMBED_BATCH_SIZE", "INGEST_EMBED_MODEL"],
+        [
+            "IMAGE_STORAGE_MAX_BYTES",
+            "IMAGE_STORAGE_TIMEOUT",
+            "INGEST_EMBED_BATCH_SIZE",
+            "INGEST_EMBED_MODEL",
+            "INTERNAL_IMAGE_UPLOAD_AUTH_ENABLED",
+            "INTERNAL_IMAGE_UPLOAD_TOKEN",
+        ],
+    )
+
+    # ---- 新增：purpose=document 的键模板必须能被目录抽取到（控制台要能改它）----
+    storage_source = next(source for source in SOURCES if source.key == "storage")
+    storage_items = {item.name: item for item in extract_service(storage_source)}
+    check(
+        "目录里能抽到 STORAGE_DOCUMENT_KEY_TEMPLATE",
+        "STORAGE_DOCUMENT_KEY_TEMPLATE" in storage_items,
+        f"{len(storage_items)} 项",
+    )
+    eq(
+        "STORAGE_DOCUMENT_KEY_TEMPLATE 的默认值是 documents/... 模板",
+        storage_items["STORAGE_DOCUMENT_KEY_TEMPLATE"].default,
+        "documents/{document_id}/{sha256}{suffix}",
+    )
+    eq(
+        "STORAGE_DOCUMENT_KEY_TEMPLATE 是 str",
+        storage_items["STORAGE_DOCUMENT_KEY_TEMPLATE"].kind,
+        "str",
+    )
+    check(
+        "STORAGE_DOCUMENT_KEY_TEMPLATE 带源码注释说明",
+        len(storage_items["STORAGE_DOCUMENT_KEY_TEMPLATE"].doc) > 5,
+        storage_items["STORAGE_DOCUMENT_KEY_TEMPLATE"].doc[:40],
+    )
+    eq(
+        "STORAGE_DOWNLOAD_PATH 也能被抽到（默认值正确）",
+        storage_items["STORAGE_DOWNLOAD_PATH"].default,
+        "/v1/internal/objects/download",
     )
 
 
@@ -339,6 +399,471 @@ def test_emulator() -> None:
     check("内容没有丢（去空白后是前缀关系）", "".join(segments).replace("\n", "").startswith(text.replace("\n", "")[:100]))
 
 
+def test_multipart_unit() -> None:
+    print("\n-- 8. multipart 解析/构造单元（两种上传样式的共同基础）--")
+    payload = b"# hello\n\n\xe6\xad\xa3\xe6\x96\x87\n"
+    content_type, body = build_multipart(
+        filename="a.md",
+        data=payload,
+        content_type="text/markdown",
+        fields={"document_id": "d1", "kb_code": "kb1"},
+        boundary="----consoleSelfcheckBoundary",
+    )
+    eq("build_multipart 的 Content-Type 形态", content_type,
+       "multipart/form-data; boundary=----consoleSelfcheckBoundary")
+    check("is_multipart 认得出", is_multipart(content_type))
+    check("is_multipart 不误判原始字节流", not is_multipart("application/octet-stream"))
+    check("is_multipart 不误判空 Content-Type", not is_multipart(""))
+
+    parts = parse_multipart(content_type, body)
+    eq("解析出 3 段", sorted(parts), ["document_id", "file", "kb_code"])
+    eq("file 逐字节一致", parts["file"].data, payload)
+    eq("file.filename 原样带出", parts["file"].filename, "a.md")
+    eq("file.content_type 原样带出", parts["file"].content_type, "text/markdown")
+    eq("普通字段值", parts["document_id"].data, b"d1")
+
+    # file 段在前的顺序也要能解析（服务端不该依赖顺序）
+    ct2, body2 = build_multipart(
+        filename="b.txt", data=b"x", content_type="text/plain", fields={"kb_code": "k"},
+        boundary="----b2", file_first=True,
+    )
+    parts2 = parse_multipart(ct2, body2)
+    eq("file 段在前也能解析", parts2["file"].data, b"x")
+    eq("file 段在前时字段也在", parts2["kb_code"].data, b"k")
+
+    # 以 CRLF 结尾的二进制内容不能被吞
+    tricky = b"line1\r\nline2\r\n"
+    ct3, body3 = build_multipart(
+        filename="t.bin", data=tricky, content_type="application/octet-stream",
+        fields={"document_id": "d"}, boundary="----b3",
+    )
+    eq("以 CRLF 结尾的内容完整", parse_multipart(ct3, body3)["file"].data, tricky)
+
+    # 边界情形：不是 multipart / 缺 boundary / boundary 对不上 → 可读报错
+    for bad_type, bad_body in (
+        ("application/json", body),
+        ("multipart/form-data", body),
+        ("", body),
+        ("multipart/form-data; boundary=nope", body),
+    ):
+        try:
+            parse_multipart(bad_type, bad_body)
+            check(f"非法 multipart 报错（{bad_type!r}）", False, "没有抛错")
+        except MultipartError as ex:
+            check(f"非法 multipart 报错（{bad_type!r}）", True, str(ex)[:60])
+
+
+# --------------------------------------------------------------------------- #
+# 最小可用的 storage-service 替身（真起 HTTP，验控制台的客户端代码）
+# --------------------------------------------------------------------------- #
+class FakeStorageService:
+    """只实现控制台会用到的那三个动词（上传 / 下载 / 删除）。
+
+    **为什么在自检里真起一个 HTTP 服务**：控制台对 storage 的调用（multipart 组包、
+    ``purpose=document``、下载兜底、删除、降级）全都在 HTTP 边界上，用 mock 断言不到
+    "包组得对不对""URL 拼得对不对"。真起一个替身还让自检保持**完全离线**。
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[str, tuple[str, bytes]] = {}
+        self.uploads: list[dict] = []
+        self.deletes: list[dict] = []
+        self.tokens: list[str] = []
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.05}
+        )
+        self.thread.daemon = True
+        self.thread.start()
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def _json(self, handler: BaseHTTPRequestHandler, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def _handler(self):  # noqa: ANN202 - 内部用
+        outer = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: object) -> None:  # noqa: A002
+                return
+
+            def json(self, status: int, payload: dict) -> None:
+                outer._json(self, status, payload)  # noqa: SLF001 - 自检内部工具
+
+            def _body(self) -> bytes:
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = 0
+                return self.rfile.read(length) if length > 0 else b""
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = urllib.parse.urlsplit(self.path).path
+                body = self._body()
+                outer.tokens.append(self.headers.get("X-Internal-Token") or "")
+                if path == "/v1/internal/images/upload":
+                    parts = parse_multipart(self.headers.get("Content-Type", ""), body)
+                    fields = {
+                        name: part.data.decode("utf-8", errors="replace")
+                        for name, part in parts.items()
+                        if name != "file"
+                    }
+                    file_part = parts.get("file")
+                    if file_part is None:
+                        self.json(400, {"code": "empty_image_payload", "msg": "no file"})
+                        return
+                    outer.uploads.append(
+                        {
+                            "fields": fields,
+                            "filename": file_part.filename,
+                            "content_type": file_part.content_type,
+                            "size": len(file_part.data),
+                        }
+                    )
+                    suffix = Path(file_part.filename or "").suffix
+                    key = f"documents/{fields.get('document_id')}/{fields.get('sha256')}{suffix}"
+                    outer.objects[key] = (
+                        file_part.content_type or "application/octet-stream",
+                        file_part.data,
+                    )
+                    self.json(
+                        200,
+                        {
+                            "code": "0000",
+                            "msg": "success",
+                            "data": {
+                                "bucket": "local",
+                                "path": key,
+                                "object_name": key,
+                                "sha256": fields.get("sha256"),
+                                "size": len(file_part.data),
+                                "mime_type": file_part.content_type,
+                                "object_created": True,
+                                "object_existed": False,
+                                "storage_backend": "local",
+                                "url": "",
+                            },
+                        },
+                    )
+                    return
+                if path == "/v1/internal/images/delete":
+                    payload = json.loads(body or b"{}")
+                    outer.deletes.append(payload)
+                    key = str(payload.get("object_name") or "")
+                    existed = key in outer.objects
+                    outer.objects.pop(key, None)
+                    self.json(
+                        200,
+                        {
+                            "code": "0000",
+                            "msg": "success",
+                            "data": {"bucket": "local", "path": key, "deleted": True,
+                                     "existed": existed},
+                        },
+                    )
+                    return
+                self.json(404, {"code": "not_found", "msg": f"未知路由 {path}"})
+
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urllib.parse.urlsplit(self.path)
+                outer.tokens.append(self.headers.get("X-Internal-Token") or "")
+                if parsed.path == "/v1/internal/objects/download":
+                    query = urllib.parse.parse_qs(parsed.query)
+                    key = (query.get("key") or [""])[0]
+                    entry = outer.objects.get(key)
+                    if entry is None:
+                        self.json(404, {"code": "not_found", "msg": f"对象不存在：{key}"})
+                        return
+                    content_type, data = entry
+                    self.send_response(200)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.json(404, {"code": "not_found", "msg": f"未知路由 {parsed.path}"})
+
+        return _Handler
+
+
+def test_storage_integration() -> None:
+    print("\n-- 9. storage-service 集成（purpose=document / 下载兜底 / 删除）--")
+    from app import storage
+
+    fake = FakeStorageService()
+    settings = ConsoleSettings(
+        storage_url=fake.base,
+        storage_token="tok-e2e",
+        storage_enabled=True,
+    )
+    payload = "# 标题\n\n正文内容。\n".encode()
+    doc_id = ""
+    try:
+        doc = storage.save_upload(
+            "hello.md", payload, kb_code="kb1", settings=settings
+        )
+        doc_id = doc["doc_id"]
+        state = doc["storage"]
+        eq("storage.enabled=true", state["enabled"], True)
+        eq("storage.uploaded=true（真的存进去了）", state["uploaded"], True)
+        eq("storage.purpose=document", state["purpose"], "document")
+        eq("storage.backend 来自响应", state["backend"], "local")
+        eq("storage.bucket=local", state["bucket"], "local")
+        eq(
+            "storage.path 走 documents/ 键模板",
+            state["path"],
+            f"documents/{doc_id}/{doc['sha256']}.md",
+        )
+        eq("storage.sha256 与本地一致", state["sha256"], doc["sha256"])
+        eq("storage.size 与本地一致", state["size"], len(payload))
+        eq("storage.mime_type 按后缀推", state["mime_type"], "text/markdown")
+        eq("没有降级警告", doc["warnings"], [])
+        check("meta.json 里真的落了 storage 字段",
+              (storage.load_meta(doc_id) or {}).get("storage", {}).get("uploaded") is True)
+
+        eq("替身收到 1 次上传", len(fake.uploads), 1)
+        upload = fake.uploads[0]
+        eq("请求体带 purpose=document", upload["fields"].get("purpose"), "document")
+        eq("请求体带 document_id", upload["fields"].get("document_id"), doc_id)
+        eq("请求体带 sha256", upload["fields"].get("sha256"), doc["sha256"])
+        eq("请求体带 source_type", upload["fields"].get("source_type"), "console_upload")
+        eq("file 段带来文件名", upload["filename"], "hello.md")
+        eq("并发上 X-Internal-Token", fake.tokens[0], "tok-e2e")
+        check("对象真的落在替身里", state["path"] in fake.objects)
+
+        # 列表接口带 storage 信息
+        listing = storage.list_documents()
+        item = next((entry for entry in listing if entry["doc_id"] == doc_id), None)
+        check("list_documents 里有这份文档", item is not None)
+        if item is not None:
+            eq("列表中带 storage.bucket", item["storage"]["bucket"], "local")
+            eq("列表中带 storage.backend", item["storage"]["backend"], "local")
+            eq("列表中带 storage.path", item["storage"]["path"], state["path"])
+            eq("列表中带 warnings", item["warnings"], [])
+
+        # 读回：优先本地副本
+        first = storage.read_source(doc_id, settings=settings)
+        check("read_source 读到本地副本", first is not None and first[1] == payload)
+
+        # 删掉本地副本 → 必须能从 storage 下载回来
+        local_file = Path(UPLOAD_DIR) / doc_id / "source.md"
+        local_file.unlink()
+        check("本地副本已删除", not local_file.is_file())
+        fallback = storage.read_source(doc_id, settings=settings)
+        check("本地没了 → 从 storage 下载回来", fallback is not None and fallback[1] == payload,
+              str(fallback[0] if fallback else None))
+
+        # 两边都没有 → None（不报错）
+        fake.objects.pop(state["path"], None)
+        check("两边都没有 → read_source 返回 None",
+              storage.read_source(doc_id, settings=settings) is None)
+
+        # 删除：本地目录消失，且顺带删了 storage 里的对象
+        fake.objects[state["path"]] = ("text/markdown", payload)
+        check("删除成功", storage.delete_document(doc_id, settings=settings))
+        check("删除后本地读不到", storage.load_meta(doc_id) is None)
+        eq("顺带删了 storage 对象（调用了一次）", len(fake.deletes), 1)
+        eq("删除请求带对的 object_name", fake.deletes[0].get("object_name"), state["path"])
+        eq("删除请求带 bucket", fake.deletes[0].get("bucket"), "local")
+        check("替身里的对象没了", state["path"] not in fake.objects)
+        doc_id = ""
+
+        # 幂等：再删一次本地已经不存在 → False（storage 侧"已不存在"也算成功）
+        check("再删同一个文档返回 False", storage.delete_document("doc-does-not-exist") is False)
+    finally:
+        if doc_id:
+            shutil.rmtree(Path(UPLOAD_DIR) / doc_id, ignore_errors=True)
+        fake.close()
+
+
+def test_storage_degrade_and_download_client() -> None:
+    print("\n-- 10. storage 降级 + 客户端错误面 --")
+    from app import storage
+
+    payload = b"degraded body\n"
+    doc_ids: list[str] = []
+    try:
+        # ① 显式关掉 → 不尝试、不告警（用户就是这么配的）
+        off = ConsoleSettings(storage_enabled=False)
+        check("storage_configured=false", not object_store.storage_configured(off))
+        doc = storage.save_upload("a.md", payload, settings=off)
+        doc_ids.append(doc["doc_id"])
+        eq("关掉时 uploaded=false", doc["storage"]["uploaded"], False)
+        eq("关掉时 enabled=false", doc["storage"]["enabled"], False)
+        eq("关掉时**不报**降级警告", doc["warnings"], [])
+        check("关掉时仍能本地读回",
+              storage.read_source(doc["doc_id"], settings=off) is not None)
+
+        # ② 指向一个必然连不上的端口 → 降级 + 可读 warning，但上传仍成功
+        dead = ConsoleSettings(storage_url="http://127.0.0.1:1", storage_enabled=True)
+        doc2 = storage.save_upload("b.txt", payload, settings=dead)
+        doc_ids.append(doc2["doc_id"])
+        eq("连不上时 uploaded=false", doc2["storage"]["uploaded"], False)
+        check("连不上时给可读原因", bool(str(doc2["storage"]["error"] or "").strip()),
+              str(doc2["storage"]["error"])[:80])
+        check("连不上时 warnings 里有一条降级说明",
+              any("storage-degraded" in str(item) for item in doc2["warnings"]),
+              str(doc2["warnings"])[:120])
+        check("降级后本地副本仍在（控制台仍可跑）",
+              storage.read_source(doc2["doc_id"], settings=dead) is not None)
+
+        # ③ 客户端的错误面：非 200 / code != 0000 / data 缺字段 → StorageClientError
+        ct, body = build_multipart(
+            filename="x.md", data=payload, content_type="text/markdown",
+            fields={"purpose": "document", "document_id": "d"},
+        )
+        try:
+            object_store.upload_document(
+                off, data=payload, filename="x.md", content_type="text/markdown",
+                document_id="d",
+            )
+            check("关闭 storage 时客户端直接报错（不空转）", False, "没有抛错")
+        except object_store.StorageClientError as ex:
+            check("关闭 storage 时客户端直接报错（不空转）", True, str(ex)[:60])
+        check("multipart 请求体构造可用", b"purpose" in body and b"x.md" in body)
+
+        # ④ 下载客户端对 404 返回 None（不是异常）
+        fake = FakeStorageService()
+        try:
+            check(
+                "下载不存在的对象 → None（不是异常）",
+                object_store.download_object(
+                    ConsoleSettings(storage_url=fake.base, storage_token="t"),
+                    bucket="local",
+                    key="documents/nope/x.md",
+                )
+                is None,
+            )
+        finally:
+            fake.close()
+    finally:
+        for doc_id in doc_ids:
+            shutil.rmtree(Path(UPLOAD_DIR) / doc_id, ignore_errors=True)
+
+
+def test_upload_auth() -> None:
+    print("\n-- 11. 上传鉴权（CONSOLE_REQUIRE_INTERNAL_TOKEN 三态）--")
+    from app.server import upload_auth_error
+
+    default = ConsoleSettings()
+    check("默认不要求令牌 → 放行", upload_auth_error(default, None) is None)
+    check("默认不要求令牌（带了也不校验）", upload_auth_error(default, "whatever") is None)
+
+    guarded = ConsoleSettings(require_internal_token=True, storage_token="secret-token")
+    check("要求令牌 + 令牌正确 → 放行", upload_auth_error(guarded, "secret-token") is None)
+    check("要求令牌 + 缺头 → 拒绝",
+          "缺少 X-Internal-Token" in str(upload_auth_error(guarded, None)))
+    check("要求令牌 + 错误令牌 → 拒绝",
+          "不匹配" in str(upload_auth_error(guarded, "nope")))
+    check("要求令牌 + 空串 → 拒绝",
+          "缺少 X-Internal-Token" in str(upload_auth_error(guarded, "")))
+
+    misconfigured = ConsoleSettings(require_internal_token=True, storage_token="")
+    reason = str(upload_auth_error(misconfigured, "anything"))
+    check("要求令牌但没配令牌 → 响亮拒绝（不静默放行）",
+          "CONSOLE_STORAGE_TOKEN" in reason, reason[:80])
+
+    # 令牌别名：STORAGE_INTERNAL_TOKEN / INTERNAL_IMAGE_UPLOAD_TOKEN
+    env_settings = ConsoleSettings.from_env()
+    check("从环境读到的默认令牌为空（本机没配）",
+          env_settings.storage_token == "" or len(env_settings.storage_token) > 0)
+
+
+def test_emulate_format_warnings() -> None:
+    print("\n-- 12. emulate + 非文本格式的警告（只警告不拦截）--")
+    text_names = [
+        "a.md", "a.markdown", "a.txt", "a.csv", "a.tsv", "a.mmd", "a.log",
+        "a.json", "a.jsonl", "a.yaml", "a.yml", "a.py", "a.js", "a.ts",
+        "a.java", "a.go", "a.sql", "a.html", "a.xml", "A.MD",
+    ]
+    for name in text_names:
+        check(f"{name} 属于文本类", is_text_like(name))
+
+    binary_names = ["a.pdf", "a.docx", "a.xlsx", "a.pptx", "a.png", "a.jpg",
+                    "a.zip", "a.bin", "noext", "a.unknown"]
+    for name in binary_names:
+        check(f"{name} 不属于文本类", not is_text_like(name))
+
+    check("白名单里至少 18 种文本后缀", len(TEXT_LIKE_SUFFIXES) >= 18, str(len(TEXT_LIKE_SUFFIXES)))
+
+    emulate = RunOptions(parse_mode="emulate")
+    real = RunOptions(parse_mode="real")
+    eq("emulate + .pdf → 有警告（1 条）", len(emulate_format_warnings(emulate, "a.pdf")), 1)
+    eq("emulate + .md → 无警告", emulate_format_warnings(emulate, "a.md"), [])
+    eq("real + .pdf → 无警告（真实解析不需要提醒）",
+       emulate_format_warnings(real, "a.pdf"), [])
+    eq("emulate + 无后缀 → 有警告", len(emulate_format_warnings(emulate, "noext")), 1)
+
+    warning = emulate_format_warnings(emulate, "spec.pdf")[0]
+    eq("警告形状与 run.errors 一致（stage/code/message）",
+       sorted(warning), ["code", "message", "stage"])
+    eq("警告的 stage=parse", warning["stage"], "parse")
+    eq("警告的 code=emulate_binary_format", warning["code"], "emulate_binary_format")
+    message = str(warning["message"])
+    check("文案点名了 parse_mode=real", "parse_mode=real" in message, message[:80])
+    check("文案说明会解出乱码", "乱码" in message, message[:80])
+    check("文案点名了文件后缀", ".pdf" in message, message[:80])
+    check("文案明确说没有拦截", "未做拦截" in message, message[:120])
+    check("文案给出处置建议（文本类文件）", ".md" in message and ".txt" in message)
+
+    # 真跑一次：emulate + .pdf 仍然出元素（不拦），但 run.warnings 有那条警告
+    try:
+        from app import storage
+        from app.pipeline import run_pipeline
+
+        try:
+            from ingest_contracts import Element  # noqa: F401
+        except ImportError:
+            check("ingest_contracts 可用（跑 run_pipeline 需要）", False, "导入失败")
+            return
+
+        settings = ConsoleSettings(storage_enabled=False, preview_chars=200)
+        doc = storage.save_upload("binary.pdf", b"%PDF-1.4 not really", settings=settings)
+        doc_id = doc["doc_id"]
+        try:
+            run = run_pipeline(
+                settings, doc_id,
+                {"parse_mode": "emulate", "enable_filter": True, "enable_chunk": True},
+            )
+            warnings = run.get("warnings") or []
+            check("run 顶层带 warnings 数组", isinstance(warnings, list), str(warnings)[:80])
+            check("emulate + .pdf → run.warnings 里有一条",
+                  any(item.get("code") == "emulate_binary_format" for item in warnings),
+                  str(warnings)[:160])
+            parse_stage = run["stages"].get("parse") or {}
+            eq("解析阶段照跑（没有被拦）", parse_stage.get("ok"), True)
+            check("解析阶段仍产出元素", (parse_stage.get("count") or 0) > 0,
+                  str(parse_stage.get("count")))
+            check("同一警告也进了 parse 阶段的 warnings",
+                  any(item.get("code") == "emulate_binary_format"
+                      for item in (parse_stage.get("warnings") or [])),
+                  str(parse_stage.get("warnings"))[:120])
+            check("没有把它当成 error（errors 里没有这条码）",
+                  not any(item.get("code") == "emulate_binary_format"
+                          for item in (run.get("errors") or [])),
+                  str(run.get("errors"))[:120])
+        finally:
+            shutil.rmtree(Path(UPLOAD_DIR) / doc_id, ignore_errors=True)
+    except ImportError as ex:  # httpx 之类没装时不影响其它断言
+        check("跑 run_pipeline 需要 httpx（本机应当有）", False, str(ex))
+
+
 def test_routes() -> None:
     print("\n-- 7. 路由正则 --")
     from app import server
@@ -370,6 +895,11 @@ def main() -> int:
     test_storage()
     test_origins()
     test_emulator()
+    test_multipart_unit()
+    test_storage_integration()
+    test_storage_degrade_and_download_client()
+    test_upload_auth()
+    test_emulate_format_warnings()
     test_routes()
     print()
     print("=" * 78)

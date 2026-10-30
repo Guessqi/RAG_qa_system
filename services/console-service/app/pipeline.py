@@ -38,12 +38,73 @@ from ingest_contracts import (
 
 from .config_store import build_values_view
 from .settings import PROJECT_ROOT, ConsoleSettings
-from .storage import clip, new_id, read_source, save_run
+from .storage import clip, new_id, read_source, safe_suffix, save_run
 
 PARSE_FILE_FIELD = "file"
 PARSE_PATH = "/api/v1/extractor"
 EMULATED_PARSER_CAP = 600
 _ASCII_MIN_CHARS = 400
+
+TEXT_LIKE_SUFFIXES = frozenset(
+    {
+        # 文档 / 标记
+        ".md", ".markdown", ".mmd", ".txt", ".text", ".rst", ".adoc", ".tex",
+        # 结构化文本
+        ".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".yaml", ".yml", ".toml",
+        ".ini", ".cfg", ".conf", ".properties", ".env", ".xml", ".html", ".htm",
+        ".sql", ".log",
+        # 代码
+        ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".java", ".go",
+        ".rs", ".rb", ".php", ".cs", ".c", ".h", ".cpp", ".hpp", ".kt", ".scala",
+        ".swift", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".pl", ".r",
+    }
+)
+"""``emulate`` 模式下**能安全按 UTF-8 解码**的后缀白名单。
+
+为什么需要它：``emulate`` 只是把字节 ``decode("utf-8", errors="replace")`` 再按解析侧
+规则预切片。对 PDF/DOCX/XLSX/图片这类**二进制容器**来说，解出来的必然是乱码 ——
+跑出来的元素、切片、二次切片判定全都不能代表真实解析效果。控制台必须**明确说清楚**，
+让人别拿这份结果下结论。**注意：只警告，不拦截**（照跑），因为"看一眼乱码长什么样"
+本身也是有用的排障手段。
+"""
+
+
+def is_text_like(name: str) -> bool:
+    """文件名后缀是否属于文本类（白名单见 ``TEXT_LIKE_SUFFIXES``）。
+
+    没有后缀视为**非**文本类：``emulate`` 之后解码结果不可信，宁枉勿纵。
+    """
+    return safe_suffix(name) in TEXT_LIKE_SUFFIXES
+
+
+def emulate_format_warnings(options: "RunOptions", name: str) -> list[dict[str, Any]]:
+    """``parse_mode=emulate`` 遇到非文本格式时产出的警告（形状与 ``run.errors`` 一致）。
+
+    形状刻意与 ``run.errors`` 条目的 ``{stage, code, message}`` 对齐：前端可以把
+    ``warnings[].message`` 原样展示，处置建议的写法和错误信息同级。返回空列表表示
+    "没有可警告的"（文本类，或根本没走 emulate）。
+
+    **只警告，不拦截**：不做成 error、不改 ``run.ok``，因为"看一眼乱码长什么样"
+    本身也是有用的排障手段，硬拦反而会挡住链路验证。
+    """
+    if str(options.parse_mode).lower() != "emulate" or is_text_like(name):
+        return []
+    suffix = safe_suffix(name) or "(无后缀)"
+    return [
+        {
+            "stage": "parse",
+            "code": "emulate_binary_format",
+            "message": (
+                f"文件后缀 {suffix} 不是文本类格式，emulate 只是把字节按 UTF-8 解码，"
+                "PDF / DOCX / XLSX / 图片等二进制内容会解出乱码，"
+                "因此本次的元素、切片与二次切片判定都不代表真实解析效果。"
+                "要拿到真实结果，请改用真实解析服务（parse_mode=real）"
+                "并先把解析服务起起来（真实解析需要 OCR / VLM / Milvus）；"
+                "只想验证链路与切片口径的话，请改用文本类文件"
+                "（.md / .txt / .csv / .json 等）。本次仍照常执行，未做拦截。"
+            ),
+        }
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -551,7 +612,7 @@ def run_pipeline(
     """跑一次流水线并落盘，返回完整 run 结构（形状对齐 API.md §4）。"""
     options = RunOptions.from_payload(payload)
     meta = None
-    source = read_source(doc_id)
+    source = read_source(doc_id, settings=settings)
     run: dict[str, Any] = {
         "run_id": new_id("run"),
         "doc_id": doc_id,
@@ -561,6 +622,8 @@ def run_pipeline(
         "elapsed_ms": 0.0,
         "stages": {},
         "errors": [],
+        # warnings 与 errors 分开：警告不改变 run.ok，只解释"这份结果能信到什么程度"。
+        "warnings": [],
     }
     if source is None:
         run["errors"].append(
@@ -572,11 +635,19 @@ def run_pipeline(
     from .storage import load_meta
 
     meta = load_meta(doc_id) or {"doc_id": doc_id, "name": name}
+    # emulate + 二进制格式：**只警告不拦截**，因为"看一眼乱码"也是有用的排障手段。
+    format_warnings = emulate_format_warnings(options, name)
+    run["warnings"].extend(format_warnings)
     started = time.perf_counter()
 
     with httpx.Client(timeout=settings.request_timeout) as client:
         parse_stage = _stage_parse(client, settings, name, data, options)
         elements: list[Element] = parse_stage.pop("_elements", [])
+        if format_warnings:
+            # 也放进解析阶段的 warnings：前端在"解析结果"面板里就能直接看到，
+            # 不必翻 run 顶层。
+            parse_stage.setdefault("warnings", [])
+            parse_stage["warnings"] = list(parse_stage["warnings"]) + format_warnings
         run["stages"]["parse"] = parse_stage
         if not parse_stage.get("ok"):
             run["errors"].append(
@@ -654,4 +725,10 @@ def run_pipeline(
     return run
 
 
-__all__ = ["RunOptions", "run_pipeline"]
+__all__ = [
+    "TEXT_LIKE_SUFFIXES",
+    "RunOptions",
+    "emulate_format_warnings",
+    "is_text_like",
+    "run_pipeline",
+]

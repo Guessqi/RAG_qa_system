@@ -4,6 +4,7 @@
 """
 
 from .common_config import *
+from .heartbeat_config import *
 from .storage_config import *
 from .ocr_config import *
 from .vlm_config import *
@@ -20,6 +21,17 @@ from .ppt_config import *
 
 def validate_media_config() -> None:
     """启动阶段校验媒体链路配置及严格模式约束。"""
+    if HEARTBEAT_INTERVAL_SECONDS <= 0:
+        raise RuntimeError("HEARTBEAT_INTERVAL_SECONDS 必须大于 0")
+    if HEARTBEAT_GRACE_SECONDS < 0:
+        raise RuntimeError("HEARTBEAT_GRACE_SECONDS 不能为负数")
+    if HEARTBEAT_INTERVAL_SECONDS * 4 > HEARTBEAT_PROGRESS_IDLE_SECONDS:
+        raise RuntimeError(
+            "HEARTBEAT_INTERVAL_SECONDS 必须显著小于进度空闲阈值"
+        )
+    if HEARTBEAT_LEASE_MAX_SECONDS <= 0:
+        raise RuntimeError("HEARTBEAT_LEASE_MAX_SECONDS 必须大于 0")
+
     if STRICT_MEDIA_REQUIRED and not DOCX_IMAGE_FAIL_FAST:
         raise RuntimeError(
             "严格模式下 DOCX_IMAGE_FAIL_FAST 必须为 True"

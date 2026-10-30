@@ -7,7 +7,8 @@
 - 前端通过 Vite 代理把 `/console-api/**` 转发到后端，因此前端代码里统一用
   `/console-api/...` 前缀（见 §0）。
 - 所有响应都是 JSON（`Content-Type: application/json; charset=utf-8`），
-  上传接口除外（原始字节流）。
+  只有 `GET` 静态资源不算 —— **上传接口的响应也是 JSON**（请求体才可能是二进制，
+  见 §4：`/upload` 同时接受 multipart 与原始字节流）。
 - 统一错误体：
 
 ```json
@@ -355,28 +356,102 @@
 
 ### `POST /upload`
 
-**原始字节流**，不是 multipart（避免前端引入额外依赖）。
+**两种请求体都接受**，顺序是"先试 multipart"：
 
-请求头：
+| # | 请求体 | 请求头 | 谁在用 |
+|---|---|---|---|
+| ① | `multipart/form-data`（与解析器**同一样式**） | `Content-Type: multipart/form-data; boundary=…` | 新前端 / 脚本 / curl |
+| ② | **原始字节流** | `Content-Type: application/octet-stream` + `X-File-Name: <URL 编码的文件名>` | **现有 `console-ui/`**（向后兼容，不许踢死） |
+
+两种最终都走**同一个内部函数**、落到**同一套存储与元数据**（本地副本 + storage-service，
+`meta.json` 字段完全一致）。判定只看 `Content-Type` 的 media type。
+
+#### ① multipart/form-data
+
+| 部分 | 必填 | 说明 |
+|---|---|---|
+| `file` | ✅ | 文件内容；`filename` 就是文档名，`Content-Type` 会转给 storage-service |
+| `document_id` | 可选 | 指定 doc_id（不传就自动生成 `doc-<时间戳>-<随机>`） |
+| `kb_code` | 可选 | 知识库 code（切片阶段用） |
+| `business_domain_code` | 可选 | 业务领域 code（切片阶段用） |
+| `source_type` | 可选 | 来源类型；转给 storage-service 时缺省为 `console_upload` |
+
+字段顺序不作要求（`file` 在前在后都能解析）；`file` 缺失或为空 → `400 empty_file`。
+请求体不是合法 multipart → `400 invalid_multipart`。
+
+#### ② 原始字节流 + `X-File-Name`
 
 ```
 Content-Type: application/octet-stream
-X-File-Name: <URL 编码的文件名>          # 必填
+X-File-Name: <URL 编码的文件名>          # 必填，缺失时名字退化为 unnamed
 X-Kb-Code: <知识库 code>                 # 可选
 X-Business-Domain-Code: <业务领域 code>   # 可选
 ```
 
-请求体：文件字节。
+请求体：文件字节。（这一条是**老行为**，一个字节都没变。）
 
-响应：
+#### 鉴权（可选）
+
+* 默认（`CONSOLE_REQUIRE_INTERNAL_TOKEN=false`）**不鉴权** —— 现有前端不带令牌，
+  不能被一脚踢死；
+* 置 `true` 时**要求** `X-Internal-Token` 且必须等于 `CONSOLE_STORAGE_TOKEN`
+  （别名 `STORAGE_INTERNAL_TOKEN` / `INTERNAL_IMAGE_UPLOAD_TOKEN`）；
+  不匹配 → `401 unauthorized`；
+* 置 `true` 但**没配令牌** → 也返回 401 并说明原因（"开了开关却没有任何保护"是最难
+  发现的配置错误，宁可响亮失败）。
+
+#### 落到哪儿（统一上传样式）
+
+上传时**两件事都做**：
+
+1. **本地副本**：`<项目根>/.console/uploads/<doc_id>/source<后缀>`（老行为）；
+2. **storage-service**：以 `purpose=document` 调 `POST {CONSOLE_STORAGE_URL}/v1/internal/images/upload`，
+   对象键走 `documents/{document_id}/{sha256}{suffix}`，返回的 `bucket`/`path` 记进
+   `meta.json` 的 `storage`。
+
+storage-service 没起 / 令牌不匹配 / 后端配置错时**自动降级**：上传照常成功（HTTP 200），
+`document.storage.uploaded=false` + `document.storage.error` 给出原因，
+响应里多一条 `warnings`；`read_source` 仍能从本地副本跑流水线。
+
+`read_source` 的读取顺序是**先本地、后 storage**（`GET {CONSOLE_STORAGE_DOWNLOAD_PATH}?bucket=..&key=..`）；
+删文档时会**顺带删 storage 里的对象**（幂等，"已不存在"算成功）。
+
+#### 响应
 
 ```json
-{ "ok": true, "document": { "doc_id": "doc-20261014-153000-ab12cd", "name": "a.md",
-  "size": 12345, "sha256": "…", "suffix": ".md", "uploaded_at": "…",
-  "kb_code": "", "business_domain_code": "" } }
+{ "ok": true,
+  "warnings": [],
+  "document": {
+    "doc_id": "doc-20261014-153000-ab12cd", "name": "a.md",
+    "size": 12345, "sha256": "…", "suffix": ".md", "uploaded_at": "…",
+    "kb_code": "", "business_domain_code": "", "source_type": "",
+    "storage": {
+      "enabled": true, "uploaded": true, "purpose": "document",
+      "backend": "local", "bucket": "local",
+      "path": "documents/doc-20261014-153000-ab12cd/<sha256>.md",
+      "url": "", "sha256": "…", "size": 12345, "mime_type": "text/markdown",
+      "object_created": true, "object_existed": false, "error": null
+    },
+    "warnings": []
+  } }
 ```
 
-单文件上限由后端 `CONSOLE_MAX_UPLOAD_BYTES` 控制（默认 64 MB）；超限返回 413。
+* **`warnings`**：数组，可空。降级时是
+  `["storage-degraded: 未能写入 storage-service（…）；已降级为本地副本，控制台仍可运行"]`。
+  与 `run.warnings`（见 §4 `POST /documents/{doc_id}/run`）同一种"只提示不阻塞"的语义。
+  它**同时**出现在响应顶层与 `document` 里，方便前端就近取。
+* **`document.storage`**：`enabled` / `uploaded` / `backend` / `bucket` / `path` 是前端该依赖的键；
+  其余是给人看的诊断信息。老 `meta.json`（没有 storage 字段）会被补齐成
+  `{enabled:false, uploaded:false, …}`，前端不需要写兼容分支。
+* 单文件上限由后端 `CONSOLE_MAX_UPLOAD_BYTES` 控制（默认 64 MB）；超限返回 413
+  （multipart 会额外留 1 MB 余量给 boundary 与分段头，避免把卡在上限的合法上传误判）。
+
+> **为什么保留 `{ok, document}` 这个信封**：它是 `console-ui/` **已经在用**的契约
+> （上传页读 `document.doc_id` / `name` / `size`）。本次改动的目标是"统一上传样式"，
+> 不是"改接口形状"—— 所以只**新增** `document.storage` 与 `warnings`，
+> 既不换信封、也不删字段、不改字段含义。多一层信封的代价（前端多写一次 `.document`）
+> 远小于破坏一个正在工作的前端的代价；将来若要扁平化，应该作为一次**有版本的**
+> 接口变更来做，而不是夹在存储改造里。
 
 ### `GET /documents`
 

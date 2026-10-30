@@ -1,5 +1,5 @@
 from app.core.img_service import retry
-from app.core.img_service import ocr_client, vlm_client
+from app.core.img_service import deferred, ocr_client, vlm_client
 from app.core.img_service import image_recognizer
 from app.core.img_service import image_uploader
 from app.core.img_service.image_recognizer import (
@@ -24,6 +24,7 @@ PDF 页内图片 / 扫描页等调用方复用：
 __all__ = [
     'image_recognizer',
     'ocr_client',
+    'deferred',
     'vlm_client',
     'recognize',
     'recognize_page',

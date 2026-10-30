@@ -14,6 +14,7 @@ import requests
 
 from app.core.img_service import image_recognizer
 from app.core.img_service import image_uploader
+from app.core.img_service import deferred
 from app.core.img_service import retry
 from app.core.utils import config
 
@@ -82,6 +83,18 @@ class MdImageProcessor:
         raw = (ref.raw_ref or "").strip()
         if not raw:
             ref.error = "empty_image_ref"
+            return ref
+
+        if raw.lower().startswith("reemoon-asset://"):
+            if not deferred.is_defer_mode():
+                ref.error = "deferred_asset_requires_defer_mode"
+                return ref
+            try:
+                ref.occurrence_index = int(raw[len("reemoon-asset://"):])
+            except (TypeError, ValueError):
+                ref.error = "invalid_deferred_asset_ref"
+                return ref
+            ref.kind = MdImageKind.DEFERRED_ASSET
             return ref
 
         if raw.lower().startswith("data:"):
@@ -241,6 +254,14 @@ class MdImageProcessor:
     ) -> List[Dict[str, Any]]:
         """解析引用，按配置上传、重试，再返回 OCR/VLM 元素。"""
         ref = self.resolve(ref, base_dir=base_dir, options=options)
+        if ref.kind == MdImageKind.DEFERRED_ASSET:
+            return [
+                deferred.build_deferred_asset_placeholder(
+                    occurrence_index=ref.occurrence_index,
+                    source_ref=ref.raw_ref,
+                    text=ref.alt or "[图片待识别]",
+                )
+            ]
         if not ref.payload:
             logger.info(
                 "md 图片未解析成功: ref=%s, reason=%s",

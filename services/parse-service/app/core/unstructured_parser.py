@@ -19,6 +19,7 @@ from app.core.chunking import (
     chunk_items,
     mark_pre_chunked_chunks,
 )
+from app.core.heartbeat import advance_progress, begin_phase
 
 from app.parser.extractor_base import BaseParser 
 import tempfile
@@ -35,11 +36,12 @@ from app.core.pdf_service.pdf_text_merger import (
     annotate_chapter_tree,
     merge_chapter_tree,
 )
-from app.core.img_service import image_recognizer
+from app.core.img_service import deferred, image_recognizer
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.md_service import (
     MarkdownService,
+    MdParseOptions,
 )
 
 from app.core.excel_service import ExcelService
@@ -49,6 +51,38 @@ from app.core.csv_service import CsvService
 
 
 logger = logging.getLogger(__name__)
+
+
+def _md_parse_options_from_mapping(
+    options: Dict[str, Any],
+) -> MdParseOptions:
+    heading_path = options.get("heading_path") or []
+    if not isinstance(heading_path, (list, tuple)):
+        heading_path = []
+    return MdParseOptions(
+        source_offset=int(options.get("source_offset") or 0),
+        heading_path=[str(item) for item in heading_path if str(item).strip()],
+        segment_index=int(options.get("segment_index") or 0),
+        segment_start_line=int(options.get("segment_start_line") or 0),
+        segment_end_line=int(options.get("segment_end_line") or 0),
+    )
+
+
+def _stamp_segment_metadata(
+    items: List[Dict[str, Any]],
+    options: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    segment_index = int(options.get("segment_index") or 0)
+    source_offset = int(options.get("source_offset") or 0)
+    for index, item in enumerate(items):
+        metadata = item.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+            item["metadata"] = metadata
+        metadata.setdefault("segment_index", segment_index)
+        metadata.setdefault("segment_element_index", index)
+        metadata.setdefault("source_offset", source_offset)
+    return items
 
 
 class UnstructuredParser(BaseParser):
@@ -68,14 +102,19 @@ class UnstructuredParser(BaseParser):
         self,
         file_path: str,
         source_filename: Optional[str] = None,
+        options: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         p = Path(file_path)
         suffix = p.suffix.lower()
+        parse_options = dict(options or {})
 
         # 提前分流：partition_pdf 在复杂 PDF 上会抛异常，若放在下面的 if/elif 链里，
         # 一旦抛出就整个分支跳过，连 OCR 兜底的机会都没有
         if suffix == ".pdf":
-            return self._apply_chunking(self._parse_pdf(str(p)))
+            items = self._parse_pdf(str(p))
+            if deferred.is_defer_mode() and self._has_pending_deferred_items(items):
+                return items
+            return self._apply_chunking(items)
 
         # 图片同样提前分流：走 OCR + VLM 双引擎合并。
         # 原实现走 partition_image，它依赖 tesseract（本服务未安装），
@@ -86,6 +125,8 @@ class UnstructuredParser(BaseParser):
 
         if suffix in {".doc", ".docx"}:
             raw_items = self._parse_office_document(str(p))
+            if deferred.is_defer_mode() and self._has_pending_deferred_items(raw_items):
+                return raw_items
             return self._apply_chunking(
                 raw_items,
                 strict=True,
@@ -116,12 +157,22 @@ class UnstructuredParser(BaseParser):
             return self._apply_chunking(items, strict=True)
 
         if suffix == ".md":
+            md_options = _md_parse_options_from_mapping(parse_options)
             raw_items = self._markdown_service.parse(
                 str(p),
                 source_filename=source_filename,
+                options=md_options,
             )
             items = self._finalize_items(raw_items)
-            return self._apply_markdown_chunking(items, strict=True)
+            if (
+                deferred.is_defer_mode()
+                and self._has_pending_deferred_items(items)
+            ):
+                return _stamp_segment_metadata(items, parse_options)
+            return _stamp_segment_metadata(
+                self._apply_markdown_chunking(items, strict=True),
+                parse_options,
+            )
         elif suffix in {".xlsx", ".xls"}:
             # Excel 已增加宽表列分组和异常表自适应兜底；strict=True 表示
             # 切片失败时直接报错，禁止静默回退成未切片的原始大表。
@@ -173,6 +224,90 @@ class UnstructuredParser(BaseParser):
             out.append(item)
 
         return self._apply_chunking(out)
+
+    def finalize_deferred(
+        self,
+        file_type: str,
+        items: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """将异步任务合并后的原始元素重新做格式收尾和统一切片。"""
+
+        normalized = [dict(item) for item in items]
+        for item in normalized:
+            metadata = item.get("metadata") or {}
+            if metadata.get("image_recognition_status") == "pending":
+                raise ValueError(
+                    "deferred finalize 仍存在 pending 元素: "
+                    f"task={metadata.get('image_task_id')}"
+                )
+            text = str(item.get("content") or item.get("text") or "")
+            # 回传元素用的是 element_type（主服务 manifest 的键），
+            # 而解析侧全程按 content_type 判定。不归一的话表格会被
+            # 当成 text：既进不了 _is_header_table 的表格分支，
+            # 也拿不到 structured_table。这里补回 content_type。
+            if not item.get("content_type"):
+                item["content_type"] = (
+                    str(item.get("element_type") or "").strip().lower()
+                    or "text"
+                )
+            if not text.strip() and item.get("content_type") != "image":
+                raise ValueError("deferred finalize 存在空正文元素")
+            item["text"] = text
+
+        ext = (file_type or "").lower().lstrip(".")
+        if ext == "pdf":
+            out = self._postprocess_pdf_items(normalized)
+            return self._sync_final_element_ids(
+                self._apply_chunking(out, strict=True)
+            )
+        if ext in {"doc", "docx"}:
+            out = self._finalize_items(normalized)
+            return self._sync_final_element_ids(
+                self._apply_chunking(out, strict=True)
+            )
+        if ext == "md":
+            out = self._finalize_items(normalized)
+            return self._sync_final_element_ids(
+                self._apply_markdown_chunking(out, strict=True)
+            )
+        raise ValueError(f"deferred finalize 暂不支持: {file_type}")
+
+    @staticmethod
+    def _sync_final_element_ids(
+        items: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """把最终 chunk 序号同步到顶层和 metadata，满足入库契约。"""
+
+        for index, item in enumerate(items):
+            element_id = str(index)
+            item["element_id"] = element_id
+            metadata = item.get("metadata")
+            if not isinstance(metadata, dict):
+                metadata = {}
+                item["metadata"] = metadata
+            metadata["element_id"] = element_id
+            if "segment_index" not in metadata:
+                metadata["segment_index"] = int(
+                    item.get("segment_index") or 0
+                )
+            if "segment_element_index" not in metadata:
+                metadata["segment_element_index"] = int(
+                    item.get("segment_element_index") or index
+                )
+            else:
+                metadata["segment_element_index"] = int(
+                    metadata.get("segment_element_index")
+                )
+        return items
+
+    @staticmethod
+    def _has_pending_deferred_items(items: List[Dict[str, Any]]) -> bool:
+        """Whether parsing still contains media that must be resolved asynchronously."""
+        return any(
+            str((item.get("metadata") or {}).get("image_recognition_status") or "")
+            == "pending"
+            for item in items
+        )
 
     
 
@@ -326,6 +461,7 @@ class UnstructuredParser(BaseParser):
         """
         text_items: List[Dict[str, Any]] = []
         pdf_page_count = self._get_pdf_page_count(pdf_path)
+        page_sizes = self._get_pdf_page_sizes(pdf_path)
 
         # 1. 先取文字层；任何异常都不致命，缺页会由 OCR 兜住
         try:
@@ -359,6 +495,11 @@ class UnstructuredParser(BaseParser):
             page_no = metadata.get("page")
             if page_no is not None:
                 pages_with_text.add(page_no)
+                page_size = page_sizes.get(int(page_no))
+                if page_size:
+                    # 复用 pdf_page_size（已有字段且在 LIGHT_METADATA_FIELDS 白名单内），
+                    # 让 defer 路径 finalize 时无需 pdf_path 也能拿到真实页高。
+                    metadata["pdf_page_size"] = list(page_size)
 
             text_items.append({
                 "doc_id": None,
@@ -404,6 +545,30 @@ class UnstructuredParser(BaseParser):
                     table_items,
                 )
             )
+            # 表格元素自身没有 pdf_page_size，按同页文字元素补齐，
+            # 让 defer 路径下 finalize 也能拿到真实页高判定顶部区域。
+            page_size_by_page: Dict[int, List[float]] = {}
+            for _item in text_items + table_items:
+                _md = _item.get("metadata") or {}
+                _page, _size = _md.get("page"), _md.get("pdf_page_size")
+                if (
+                    _page is not None
+                    and isinstance(_size, (list, tuple))
+                    and len(_size) == 2
+                ):
+                    page_size_by_page.setdefault(int(_page), list(_size))
+            for _item in table_items:
+                _md = _item.get("metadata")
+                if not isinstance(_md, dict):
+                    _md = {}
+                    _item["metadata"] = _md
+                if _md.get("pdf_page_size"):
+                    continue
+                _page = _md.get("page")
+                if _page is not None and int(_page) in page_size_by_page:
+                    _md["pdf_page_size"] = list(
+                        page_size_by_page[int(_page)]
+                    )
 
 
         # # 2.2 文字层页面中的独立 Figure：
@@ -440,12 +605,19 @@ class UnstructuredParser(BaseParser):
                 pdf_path, pdf_page_count, len(scanned_pages), scanned_pages,
             )
 
-        # 4. 缺页渲染 + OCR
-        ocr_items = self._pdf_page_batch.process(
-            pdf_path=pdf_path,
-            page_numbers=scanned_pages,
-            extra_figure_regions=text_page_figure_regions,
-        )
+        # 4. 扫描页始终同步 OCR/VLM；defer 模式仅把普通页内 Figure 转成任务。
+        if deferred.is_defer_mode():
+            ocr_items = self._pdf_page_batch.process_deferred(
+                pdf_path=pdf_path,
+                page_numbers=scanned_pages,
+                extra_figure_regions=text_page_figure_regions,
+            )
+        else:
+            ocr_items = self._pdf_page_batch.process(
+                pdf_path=pdf_path,
+                page_numbers=scanned_pages,
+                extra_figure_regions=text_page_figure_regions,
+            )
 
         # 5. 按页码 + bbox 还原真实阅读顺序
         entries = (
@@ -460,33 +632,11 @@ class UnstructuredParser(BaseParser):
 
         out = [entry[0] for entry in entries]
 
-        # PDF 不对外提供 code 类型，统一按正文继续排序、合并和切片。
-        out = self._normalize_pdf_code_items(out)
+        if deferred.is_defer_mode() and self._has_pending_deferred_items(out):
+            self._fill_missing_fields(out)
+            return out
 
-        # 先删除页眉页脚，避免它们夹在跨页续句之间。
-        out = self._drop_header_footer(out)
-
-        # 新增：再合并跨页续句。
-        out = pdf_text_merger.merge_cross_page_continuations(out)
-
-        if config.PDF_CHAPTER_TREE_ENABLED:
-            use_chapter_annotation = (
-                bool(getattr(config, 'CHUNKING_ENABLED', False))
-                and bool(
-                    getattr(
-                        config,
-                        'PDF_CHAPTER_ANNOTATE_WHEN_CHUNKING',
-                        True,
-                    )
-                )
-            )
-            if use_chapter_annotation:
-                out = annotate_chapter_tree(out)
-            else:
-                out = merge_chapter_tree(out)
-
-        self._fill_missing_fields(out)
-        self._attach_table_structures(out)
+        out = self._postprocess_pdf_items(out)
 
         # 8. 文字层与 OCR 都为空时明确报错，不再静默返回空
         if not out:
@@ -501,6 +651,36 @@ class UnstructuredParser(BaseParser):
             len(ocr_items),
         )
 
+        return out
+
+    def _postprocess_pdf_items(
+        self,
+        items: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """执行 PDF 页眉页脚、跨页合并和章节树收尾。"""
+
+        out = self._normalize_pdf_code_items(items)
+        out = self._drop_header_footer(out)
+        out = pdf_text_merger.merge_cross_page_continuations(out)
+
+        if config.PDF_CHAPTER_TREE_ENABLED:
+            use_chapter_annotation = (
+                bool(getattr(config, "CHUNKING_ENABLED", False))
+                and bool(
+                    getattr(
+                        config,
+                        "PDF_CHAPTER_ANNOTATE_WHEN_CHUNKING",
+                        True,
+                    )
+                )
+            )
+            if use_chapter_annotation:
+                out = annotate_chapter_tree(out)
+            else:
+                out = merge_chapter_tree(out)
+
+        self._fill_missing_fields(out)
+        self._attach_table_structures(out)
         return out
 
     def _drop_header_footer(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -540,7 +720,15 @@ class UnstructuredParser(BaseParser):
                 )
                 page_height_ocr[page] = max(page_height_ocr.get(page, 0.0), height)
             else:
-                page_height_pdf[page] = max(page_height_pdf.get(page, 0.0), float(bbox[3]))
+                # 优先用元素自带的真实页高（pdf_page_size 的第 2 项），
+                # 读不到才退回"本页最大底边"估计。
+                size = md.get("pdf_page_size") or []
+                height = (
+                    float(size[1])
+                    if len(size) == 2 and float(size[1] or 0) > 0
+                    else float(bbox[3])
+                )
+                page_height_pdf[page] = max(page_height_pdf.get(page, 0.0), height)
 
         if not page_height_pdf and not page_height_ocr:
             return items
@@ -561,6 +749,23 @@ class UnstructuredParser(BaseParser):
                 seen_pages.setdefault(text, set()).add(page)
 
         repeated = {t for t, pages in seen_pages.items() if len(pages) >= min_pages}
+
+        # 表格跨页重复统计，单独一份：上面的 seen_pages 显式跳过了 table。
+        # 只有"同一张表在 >= min_pages 页重复出现"才有资格当页眉表格。
+        table_seen_pages: Dict[str, set] = {}
+        for item in items:
+            if item.get("content_type") != "table":
+                continue
+            text = _normalize_repeat_text(item.get("text") or "")
+            page = (item.get("metadata") or {}).get("page")
+            if text and page is not None:
+                table_seen_pages.setdefault(text, set()).add(page)
+
+        repeated_tables = {
+            text
+            for text, pages in table_seen_pages.items()
+            if len(pages) >= min_pages
+        }
 
         kept: List[Dict[str, Any]] = []
         dropped_footer = 0
@@ -592,8 +797,17 @@ class UnstructuredParser(BaseParser):
                             dropped_header += 1
                             continue
 
-            # ④ 页眉表格
-            if ctype == "table" and _is_header_table(item):
+            # ④ 页眉表格：必须同时满足「短表形状 + 跨页重复 + 落在页面顶部」
+            if ctype == "table" and _is_header_table(
+                item,
+                page_height=_page_height_for_item(
+                    item,
+                    page,
+                    page_height_pdf,
+                    page_height_ocr,
+                ),
+                repeated_table_texts=repeated_tables,
+            ):
                 header_meta.update(_header_table_meta(item))
                 dropped_header_table += 1
                 continue
@@ -605,8 +819,10 @@ class UnstructuredParser(BaseParser):
             kept[0].setdefault("metadata", {})["document_header"] = header_meta
 
         logger.info(
-            "页眉页脚过滤: 删除页脚 %s 条, 删除页眉 %s 条, 删除页眉表格 %s 个, 剩余 %s 个元素",
-            dropped_footer, dropped_header, dropped_header_table, len(kept),
+            "页眉页脚过滤: 删除页脚 %s 条, 删除页眉 %s 条, 删除页眉表格 %s 个 "
+            "(候选重复表 %s 张), 剩余 %s 个元素",
+            dropped_footer, dropped_header, dropped_header_table,
+            len(repeated_tables), len(kept),
         )
         return kept
 
@@ -628,6 +844,45 @@ class UnstructuredParser(BaseParser):
         except Exception as ex:
             logger.error("获取 PDF 页数失败: %s, error=%s", pdf_path, ex)
             return 0
+
+
+    def _get_pdf_page_sizes(
+        self,
+        pdf_path: str,
+    ) -> Dict[int, List[float]]:
+        """用 pypdfium2 取每页真实尺寸 [宽, 高]（PDF 点，1 基页码）。
+
+        为什么要真实页高：_drop_header_footer 里的页高是"本页元素最大底边"
+        估出来的，页面没写满时会严重偏小（实测 792 -> 447.7），
+        导致"顶部区域"阈值跟着缩水，页眉表格判不出来。
+        这里复用 _get_pdf_page_count 已经依赖的 pypdfium2，不引入新库。
+        写进元素 metadata['pdf_page_size'] 后，defer 路径 finalize 时无需 pdf_path
+        也能拿到真实页高（该键已在主服务 LIGHT_METADATA_FIELDS 白名单内）。
+        失败时返回空字典，调用方退化为按元素估计，不阻断解析。
+        """
+        sizes: Dict[int, List[float]] = {}
+
+        try:
+            import pypdfium2 as pdfium
+
+            pdf = pdfium.PdfDocument(pdf_path)
+            try:
+                for index in range(len(pdf)):
+                    # 必须用 PdfDocument.get_page_size：构造 PdfPage 再取尺寸
+                    # 在大文档上慢两个数量级（实测 919 页 4081ms -> 25ms）。
+                    width, height = pdf.get_page_size(index)
+                    sizes[index + 1] = [float(width), float(height)]
+            finally:
+                pdf.close()
+        except Exception as ex:
+            logger.warning(
+                "获取 PDF 页尺寸失败，退化为按元素估计: %s, error=%s",
+                pdf_path,
+                ex,
+            )
+            return {}
+
+        return sizes
 
 
     def _parse_office_document(
@@ -659,8 +914,10 @@ class UnstructuredParser(BaseParser):
         """在所有解析分支出口执行统一字符切片。"""
 
         effective_options = options or ChunkOptions.from_config()
+        begin_phase("chunking")
         try:
             result = chunk_items(items, effective_options)
+            advance_progress("chunking", unit="chunk")
             logger.info(
                 "统一切片完成: 原始元素 %s，输出元素 %s，启用=%s，策略=%s",
                 len(items),
@@ -985,11 +1242,22 @@ def _normalize_repeat_text(text: str) -> str:
     return plain
 
 
-def _is_header_table(item: Dict[str, Any]) -> bool:
-    """页眉表格判定：行数少 + 所有 cell 都是短文本。
+def _is_header_table(
+    item: Dict[str, Any],
+    page_height: float = 0.0,
+    repeated_table_texts: Optional[set] = None,
+) -> bool:
+    """页眉表格判定：短表形状 + 跨页重复 + 落在页面顶部。
 
-    真实数据表格（如修订记录表 12 行、cell 长达 272 字）会被行数与
-    cell 长度双重挡掉，不会误伤。
+    为什么必须加后两条：
+    原实现只看「行数 <= 4 且 cell <= 20 字」，对 4 行以内的普通数据表
+    （料号表、参数表、3x3 对照表）全部命中并删除，实测把 DOCX 转 PDF 后的
+    正文表格连同表内文字一起删光，最终元素数为 0。
+    文字页眉的判定本来就有「跨页重复 + 顶部区域」两条（见 _drop_header_footer），
+    表格这条漏了，这里补齐，两边口径对齐。
+
+    向后兼容：page_height <= 0 或 repeated_table_texts is None 时，
+    退化为旧行为（只看形状），避免拿不到上下文的调用路径报错。
     """
     if item.get("content_type") != "table":
         return False
@@ -1005,7 +1273,24 @@ def _is_header_table(item: Dict[str, Any]) -> bool:
             plain = re.sub(r"<[^>]+>", "", cell)
             max_len = max(max_len, len(re.sub(r"\s+", " ", plain).strip()))
 
-    return max_len <= int(config.HEADER_FOOTER_TABLE_CELL_MAX_CHARS)
+    if max_len > int(config.HEADER_FOOTER_TABLE_CELL_MAX_CHARS):
+        return False
+
+    # 条件 2：跨页重复。同一张表必须在 >= HEADER_FOOTER_MIN_REPEAT_PAGES 页出现。
+    if config.HEADER_FOOTER_TABLE_REQUIRE_REPEAT and repeated_table_texts is not None:
+        normalized = _normalize_repeat_text(html)
+        if normalized not in repeated_table_texts:
+            return False
+
+    # 条件 3：落在页面顶部区域。
+    if config.HEADER_FOOTER_TABLE_REQUIRE_TOP and page_height > 0:
+        top_ratio = float(config.HEADER_FOOTER_TOP_RATIO)
+        bbox = (item.get("metadata") or {}).get("bbox")
+        if top_ratio > 0 and bbox and len(bbox) >= 4:
+            if float(bbox[3]) > page_height * top_ratio:
+                return False
+
+    return True
 
 
 def _header_table_meta(item: Dict[str, Any]) -> Dict[str, str]:

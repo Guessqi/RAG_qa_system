@@ -31,6 +31,7 @@ from .exceptions import (
     DocxEmbeddedObjectError,
     DocxEmbeddedObjectUnsupportedError,
 )
+from .vml import vml_relationship_id
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,11 @@ class DocxEmbeddedObjectProcessor:
             preview = self._find_first(obj.iter(), VML_IMAGE_TAG)
 
             ole_ref = self._resolve_part_ref(document, ole, "r:id")
-            preview_ref = self._resolve_part_ref(document, preview, "r:id")
+            preview_ref = self._resolve_part_ref_by_rid(
+                document,
+                preview,
+                vml_relationship_id(preview),
+            )
             if ole_ref is None:
                 continue
 
@@ -123,7 +128,11 @@ class DocxEmbeddedObjectProcessor:
             if parent is None:
                 continue
             preview = self._find_first(parent.iter(), VML_IMAGE_TAG)
-            preview_ref = self._resolve_part_ref(document, preview, "r:id")
+            preview_ref = self._resolve_part_ref_by_rid(
+                document,
+                preview,
+                vml_relationship_id(preview),
+            )
             if preview_ref is not None:
                 names.add(preview_ref["part_name"])
 
@@ -271,9 +280,19 @@ class DocxEmbeddedObjectProcessor:
         element,
         attribute: str,
     ) -> Optional[Dict[str, Any]]:
-        if element is None:
-            return None
-        rid = element.get(qn(attribute))
+        rid = element.get(qn(attribute)) if element is not None else None
+        return DocxEmbeddedObjectProcessor._resolve_part_ref_by_rid(
+            document,
+            element,
+            rid,
+        )
+
+    @staticmethod
+    def _resolve_part_ref_by_rid(
+        document,
+        element,
+        rid: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
         if not rid:
             return None
         rel = document.part.rels.get(rid)

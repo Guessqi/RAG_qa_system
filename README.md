@@ -509,10 +509,36 @@ console-ui/                   SoybeanAdmin 2.1.0 前端（Vue3 + Vite7 + NaiveUI
 
 | # | 功能 | 实现要点 |
 |---|---|---|
-| 1 | **上传文件** | 原始字节流 + `X-File-Name`；落 `.console/uploads/<doc_id>/` |
+| 1 | **上传文件** | `POST /upload` **两种请求体都收**：multipart/form-data（与解析器同一样式）+ 原始字节流 + `X-File-Name`（现有前端用的那条）；统一落到"本地副本 + storage-service（`purpose=document`）" |
 | 2 | **查看解析结果 + 二次切片** | 左右对比解析元素与切片结果；每个 chunk 带 `origin.resplit` 判定它是否被**二次切片**，点一侧联动高亮另一侧 |
-| 3 | **全部控制开关** | 后端**从各服务源码自动抽取**（350 个 / 41 组），注释即说明；三态值 default/override/effective；写入 `.console/overrides.env` 并提示需重启哪个服务 |
+| 3 | **全部控制开关** | 后端**从各服务源码自动抽取**（402 个 / 45 组），注释即说明；三态值 default/override/effective；写入 `.console/overrides.env` 并提示需重启哪个服务 |
 | 4 | **组件接入** | redis / mysql / mq / 注册中心 / 模型 / VLM / OCR / 图片存储，**真实连通性探测**（不是只 ping 端口） |
+
+### ★ 统一上传样式（控制台 ↔ 解析器 ↔ storage-service）
+
+原来控制台与解析器的上传是**两套**：控制台发原始字节流、自己写 `.console/uploads/`，
+解析器发 multipart 走 storage-service。现在两者统一到**同一个对象存储服务**上：
+
+| | 请求体 | 鉴权 | 落到哪 |
+|---|---|---|---|
+| **解析器**（零改动） | `multipart/form-data`（`file` + `document_id`/`source_type`/`source_ref`/`sha256`） | `X-Internal-Token` | storage-service，**不传** `purpose` → `images/{document_id}/{sha256}{suffix}` |
+| **控制台**（新） | `multipart/form-data`（`file` + 可选 `document_id`/`kb_code`/`business_domain_code`/`source_type`） | 默认不校验；`CONSOLE_REQUIRE_INTERNAL_TOKEN=true` 时要求 `X-Internal-Token` | 本地副本 `.console/uploads/<doc_id>/` **+** storage-service，`purpose=document` → `documents/{document_id}/{sha256}{suffix}` |
+
+几条刻意的取舍：
+
+* **不传 `purpose` 时行为逐字节等价**（键、响应形状、去重、状态码都不变）——
+  解析器那条路一个字都不用改，自检里连 `data` 的键集合都比对过。
+* **控制台仍在本机留一份副本**：storage-service 是可选依赖，它没起的时候控制台必须
+  还能跑流水线（降级 + `warnings`），不能让一个存储服务拖死整条链路。
+* **`read_source` 先本地、后 storage**：本地最快；storage 是"本地被清了 / 换了机器"
+  时的兜底（新增的 `GET /v1/internal/objects/download`，**流式**返回，不整块进内存）。
+* **删文档顺带删 storage 对象**（幂等，"已不存在"算成功）。
+* **对外信封 `{ok, document}` 不变**，只新增 `document.storage` 与 `warnings` ——
+  前端不需要为这次改动做任何修改（见 [`services/console-service/API.md`](services/console-service/API.md) §4）。
+
+还有一个顺手修掉的坑：`parse_mode=emulate` 遇到**非文本格式**（`.pdf`/`.docx`/图片……）时，
+`run.warnings` 里会明确说"emulate 只是按 UTF-8 解码、结果是乱码、要看真实结果请用
+`parse_mode=real`"，**但照跑不拦**——"看一眼乱码长什么样"也是有用的排障手段。
 
 ### 第 4 项的探测是真探
 
@@ -571,3 +597,67 @@ powershell -ExecutionPolicy Bypass -File scripts\run_console_e2e.ps1
 2. **`vite build` 必须在放宽权限的会话/普通终端里跑** —— esbuild 的 JS API 把子进程
    stdio 写死成 `['pipe','pipe','inherit']`，而沙箱禁止创建命名管道（`esbuild.exe --version`
    本身正常）。实测提权后一次通过。
+
+---
+
+## 9. 可插拔存储服务（services/storage-service，端口 10020）
+
+**一个通用对象存储服务**：既替代主服务的图片上传 / 回滚删除接口，也承担控制台的文档
+上传与读回。让存储后端变成配置项（`STORAGE_BACKEND = local | minio | oss`），
+**解析器与数据库形态都不变**：local 后端的逻辑桶名是 `local`、`image_minio_path` 是
+**相对对象键**，所以切后端不需要改解析器、也不需要洗数据。
+
+| 能力 | 路由 | 谁在用 |
+|---|---|---|
+| 上传（`purpose` 可选） | `POST /v1/internal/images/upload` | 解析器（**不传 purpose** → `images/…`）/ 控制台（`purpose=document` → `documents/…`） |
+| 回滚删除 | `POST /v1/internal/images/delete` | 解析器 |
+| **下载（新增）** | `GET /v1/internal/objects/download?bucket=..&key=..` | 控制台读源文件 / 运维取件；**流式**，`Content-Length` 明确，找不到 → 404 |
+
+* **契约逐字段兼容**解析服务源码（`image_uploader.py` 的
+  `_post_image_upload` / `upload_image` / `_post_image_delete` / `_decode_delete_response`、
+  `object_created` 的回滚语义），完整对照表见
+  [`services/storage-service/API.md`](services/storage-service/API.md)。
+  自检里有一组**源码级契约守卫**：直接读那份源码，断言我们依赖的字段/头确实存在。
+* **`purpose` 缺省时逐字节等价**：键模板、响应形状（连 `data` 的键集合）、去重判定、
+  状态码全部与加该字段之前一致 —— "不破坏解析器那条路"是硬保证，不是口头承诺。
+* **零第三方依赖**：HTTP 用标准库 `http.server`；multipart 自己按 boundary 解析
+  （**不 import `cgi`** —— 3.13 已移除）；minio 后端用 stdlib `hmac` **自签 AWS SigV4**；
+  oss 后端自签 `OSS <ak>:<base64(hmac-sha1)>`；pydantic 是可选增强。
+* **自签的正确性有已知答案测试**：SigV4 用 **AWS 官方测试套件 `get-vanilla` 向量**
+  比对签名（逐位相同），OSS 签名用**独立实现**照官方公式复算。
+* 鉴权失败按源码期望返回 **401**（4xx → 解析器不重试、立刻硬失败），
+  去重命中返回 `object_existed=true, object_created=false`（回滚不会误删别人的对象）。
+
+```powershell
+cd services\storage-service
+$env:PYTHONPATH="$PWD\..\..\packages\ingest_contracts\src;$PWD"
+python -m app.server --check     # 配置自检（缺参数时点名环境变量，退出码 2；打印三条路由+两个键模板）
+python -m app.server             # 默认 :10020，后端 local
+python -m tests.selfcheck        # 离线自检 362 项（含真 socket multipart 往返 + 下载端点 + purpose）
+python -m tests.e2e_storage --subprocess   # 真子进程起服务 + urllib 真实上传/删除
+```
+
+解析器侧**只改环境变量**（服务本身零改动）：
+
+```
+IMAGE_STORAGE_API_URL=http://127.0.0.1:10020/v1/internal/images/upload
+IMAGE_STORAGE_DELETE_API_URL=http://127.0.0.1:10020/v1/internal/images/delete
+INTERNAL_IMAGE_UPLOAD_TOKEN=<与本服务 STORAGE_INTERNAL_TOKEN 相同的值>
+```
+
+控制台侧（**同样只改环境变量**，见 `.env.example` 的「可视化控制台」一节）：
+
+```
+CONSOLE_STORAGE_ENABLED=true
+CONSOLE_STORAGE_URL=http://127.0.0.1:10020
+CONSOLE_STORAGE_TOKEN=<同上>            # 别名 STORAGE_INTERNAL_TOKEN / INTERNAL_IMAGE_UPLOAD_TOKEN
+CONSOLE_REQUIRE_INTERNAL_TOKEN=false    # 默认关：现有前端不带令牌
+```
+
+| 套件 | 结果 |
+|---|---|
+| `services/storage-service/tests/selfcheck.py`（离线） | **362 / 362** |
+| `tests/e2e_storage.py --subprocess`（真服务 + 真实 urllib multipart） | **32 / 32** |
+
+未验证项（本机不可达）如实登记在 `API.md` §6：**真实 MinIO / 真实 OSS 未连过**，
+只做了签名算法级的已知答案比对（下载路径在 minio/oss 两端的组装有单测，但没连过真服务）。

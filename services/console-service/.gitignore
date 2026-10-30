@@ -1,0 +1,6 @@
+# 自检用的临时目录（普通 mkdir 建在服务目录下；不要用 tempfile.mkdtemp —— 本机沙箱下
+# mkdtemp 建出来的目录会在其中再建子目录时 WinError 5）。
+.selfcheck-tmp/
+
+__pycache__/
+*.pyc

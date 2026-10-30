@@ -7,7 +7,9 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
+from app.core.heartbeat import begin_external_wait, end_external_wait
 from app.core.img_service import retry
+from app.core.img_service.image_call_gate import serialize_image_call
 from app.core.utils import config
 from app.core.img_service import text_merger
 from functools import partial
@@ -915,36 +917,51 @@ def _request_ocr(image_path: str) -> Dict[str, Any]:
             raise
         raise OcrResponseError(f"OCR 调用异常: {ex}") from ex
 
+@serialize_image_call("ocr")
 def _post_ocr_request(files: Dict[str, Any]) -> Dict[str, Any]:
     """单次 OCR HTTP 请求。重试由 retry.call_with_retry 负责。"""
-    response = requests.post(
-        config.OCR_API_URL,
-        files=files,
-        timeout=config.OCR_TIMEOUT,
+    begin_external_wait(
+        "ocr_http",
+        min(
+            float(config.HEARTBEAT_LEASE_MAX_SECONDS),
+            float(config.OCR_TIMEOUT + 10),
+        ),
+        reason="ocr_structure",
     )
-    if response.status_code != 200:
-        logger.error(
-            "OCR 返回非 200: %s, body=%s",
-            response.status_code,
-            response.text[:200],
-        )
-        response.raise_for_status()
-
     try:
-        payload = response.json()
-    except ValueError as ex:
-        logger.error("OCR 返回非 JSON: %s", response.text[:200])
-        raise OcrResponseError(
-            f"OCR 返回非 JSON: {response.text[:200]}"
-        ) from ex
-
-    if not payload.get('success'):
-        logger.error("OCR 处理失败: %s", payload.get('error'))
-        raise OcrResponseError(
-            f"OCR 处理失败: {payload.get('error')}"
+        response = requests.post(
+            config.OCR_API_URL,
+            files=files,
+            timeout=config.OCR_TIMEOUT,
         )
+        if response.status_code != 200:
+            logger.error(
+                "OCR 返回非 200: %s, body=%s",
+                response.status_code,
+                response.text[:200],
+            )
+            response.raise_for_status()
 
-    return payload.get('result') or {}
+        try:
+            payload = response.json()
+        except ValueError as ex:
+            logger.error("OCR 返回非 JSON: %s", response.text[:200])
+            raise OcrResponseError(
+                f"OCR 返回非 JSON: {response.text[:200]}"
+            ) from ex
+
+        if not payload.get('success'):
+            logger.error("OCR 处理失败: %s", payload.get('error'))
+            raise OcrResponseError(
+                f"OCR 处理失败: {payload.get('error')}"
+            )
+
+        result = payload.get('result') or {}
+    except Exception as ex:
+        end_external_wait("ocr_http", success=False, error=str(ex))
+        raise
+    end_external_wait("ocr_http", success=True)
+    return result
 
 def _should_retry_ocr(ex: BaseException) -> bool:
     """服务端异常响应允许重试；HTTP 4xx 交由统一判定。"""

@@ -1,17 +1,25 @@
 """console-service 真机端到端验证（需要控制台已在 10010 运行）。
 
-验证四块功能**真的通了**，而不只是接口存在：
+验证五块功能**真的通了**，而不只是接口存在：
 
-1. 上传文件（走原始字节流 + ``X-File-Name``）
+1. 上传文件 —— **两种请求体都验**：新的 multipart/form-data（解析器样式）与
+   旧的原始字节流 + ``X-File-Name``（``console-ui/`` 现在用的那条，必须向后兼容）
 2. 跑流水线 → 检查解析元素 / 切片 / **二次切片判定**
 3. 配置开关：目录、三态值、写入覆盖、重启提示、重置
 4. 组件探测（探一个必然关闭的端口，必须是 ``ok=false`` 而不是接口报错）
 5. 契约守卫：把 ``parser_chunk_max_chars`` 压到极小，必须**响亮失败**
 
+上传的两种样式都必须落到同一套存储 + 元数据（``document.storage`` / ``warnings``），
+storage-service 没起时降级为本地副本并给 warning —— 这里两种情形都接受，只断言
+"字段齐全且自洽"。
+
 用法（由 ``scripts/run_console_e2e.ps1`` 调用）::
 
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src'
     & '<conda python>' scripts\\e2e_console.py
+
+只用标准库（``urllib``）：本机装不了 requests，且**不能** ``import cgi``（3.13 已移除），
+所以 multipart 请求体在这里自己按 RFC 7578 拼。
 """
 
 from __future__ import annotations
@@ -21,6 +29,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 BASE = "http://127.0.0.1:10010"
@@ -70,6 +79,104 @@ def post_json(path: str, payload: dict) -> tuple[int, dict]:
         return status, {}
 
 
+def build_multipart(
+    *,
+    filename: str,
+    data: bytes,
+    content_type: str,
+    fields: dict[str, str],
+) -> tuple[str, bytes]:
+    """自己拼 multipart/form-data 请求体（不 import cgi，也不用 requests）。"""
+    boundary = f"----e2eConsoleBoundary{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for name, value in fields.items():
+        chunks.append(
+            (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+            ).encode("utf-8")
+            + str(value).encode("utf-8")
+            + b"\r\n"
+        )
+    chunks.append(
+        (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+            f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n'
+        ).encode("utf-8")
+        + data
+        + b"\r\n"
+    )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+def upload_multipart(
+    *,
+    filename: str,
+    data: bytes,
+    content_type: str,
+    fields: dict[str, str],
+    token: str = "",
+) -> tuple[int, dict]:
+    header, body = build_multipart(
+        filename=filename, data=data, content_type=content_type, fields=fields
+    )
+    headers = {"Content-Type": header}
+    if token:
+        headers["X-Internal-Token"] = token
+    status, raw = request("POST", "/upload", body=body, headers=headers)
+    try:
+        return status, json.loads(raw.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        return status, {}
+
+
+def assert_upload_envelope(label: str, document: dict, body: dict) -> dict:
+    """断言 ``{ok, document}`` 信封 + ``document.storage`` / ``warnings`` 自洽。
+
+    返回 ``document["storage"]``，供调用方继续断言。**storage 成功与降级都算通过** ——
+    降级时（storage-service 没起）必须给出可读 warning，这才是要验的东西。
+    """
+    storage = document.get("storage")
+    check(f"{label}: document 带 storage 字段", isinstance(storage, dict), str(storage)[:120])
+    storage = storage if isinstance(storage, dict) else {}
+    check(
+        f"{label}: storage.purpose=document（统一上传样式的落点）",
+        storage.get("purpose") == "document",
+        str(storage.get("purpose")),
+    )
+    check(
+        f"{label}: storage 有 enabled/uploaded 两个布尔位",
+        isinstance(storage.get("enabled"), bool) and isinstance(storage.get("uploaded"), bool),
+        f"enabled={storage.get('enabled')!r} uploaded={storage.get('uploaded')!r}",
+    )
+    warnings = body.get("warnings")
+    check(
+        f"{label}: 响应顶层带 warnings 数组",
+        isinstance(warnings, list),
+        str(warnings)[:120],
+    )
+    warnings = warnings if isinstance(warnings, list) else []
+    if storage.get("uploaded"):
+        check(
+            f"{label}: storage 上传成功 → 键落在 documents/ 前缀",
+            bool(storage.get("bucket")) and str(storage.get("path")).startswith("documents/"),
+            f"bucket={storage.get('bucket')!r} path={storage.get('path')!r}",
+        )
+        check(f"{label}: storage 成功时不报降级 warning", not warnings, str(warnings)[:120])
+    else:
+        check(
+            f"{label}: storage 降级 → 给出可读 warning",
+            any("storage-degraded" in str(item) for item in warnings),
+            str(warnings)[:160],
+        )
+        check(
+            f"{label}: 降级时 storage.error 说明原因",
+            bool(str(storage.get("error") or "").strip()),
+            str(storage.get("error"))[:120],
+        )
+    return storage
+
+
 def main() -> int:
     print("=" * 78)
     print("console-service 端到端验证")
@@ -94,7 +201,7 @@ def main() -> int:
         check(f"启动 {name} 并探活成功", status == 200 and body.get("ok") and alive,
               f"status={status} ok={body.get('ok')} alive={alive} err={body.get('error')}")
 
-    print("\n-- 3. 上传文件 --")
+    print("\n-- 3. 上传文件（新样式：multipart/form-data，解析器样式） --")
     sample = ROOT.parent / "RAG知识库问答模块技术方案-F03-F08.md"
     if not sample.is_file():
         candidates = sorted((ROOT.parent).glob("*.md"))
@@ -103,29 +210,64 @@ def main() -> int:
         check("找到用于上传的样例文档", False, "工作区没有 .md")
         return 1
     data = sample.read_bytes()
-    status, raw = request(
+    status, uploaded = upload_multipart(
+        filename=sample.name,
+        data=data,
+        content_type="text/markdown",
+        fields={
+            "kb_code": "kb-e2e",
+            "business_domain_code": "domain-e2e",
+            "source_type": "console_e2e",
+        },
+    )
+    check("multipart 上传返回 200", status == 200, f"status={status} body={str(uploaded)[:160]}")
+    check("multipart 上传 ok=true", uploaded.get("ok") is True, str(uploaded)[:160])
+    document = uploaded.get("document") or {}
+    doc_id = document.get("doc_id")
+    check("拿到 doc_id", bool(doc_id), str(doc_id))
+    check("文件名取自 multipart 的 file 段", document.get("name") == sample.name,
+          f"{document.get('name')!r} vs {sample.name!r}")
+    check("大小与源文件一致", document.get("size") == len(data), f"{document.get('size')} vs {len(data)}")
+    check("算出了 sha256", len(str(document.get("sha256") or "")) == 64)
+    check("带上 multipart 的 kb_code", document.get("kb_code") == "kb-e2e", str(document.get("kb_code")))
+    check("带上 multipart 的 business_domain_code",
+          document.get("business_domain_code") == "domain-e2e",
+          str(document.get("business_domain_code")))
+    assert_upload_envelope("multipart", document, uploaded)
+    if not doc_id:
+        return 1
+
+    print("\n-- 3b. 上传文件（旧样式：原始字节流 + X-File-Name，必须向后兼容） --")
+    legacy_status, legacy_raw = request(
         "POST",
         "/upload",
         body=data,
         headers={
             "Content-Type": "application/octet-stream",
             "X-File-Name": urllib.parse.quote(sample.name),
-            "X-Kb-Code": "kb-e2e",
-            "X-Business-Domain-Code": "domain-e2e",
+            "X-Kb-Code": "kb-legacy",
+            "X-Business-Domain-Code": "domain-legacy",
         },
     )
     try:
-        uploaded = json.loads(raw.decode("utf-8", "replace"))
+        legacy_body = json.loads(legacy_raw.decode("utf-8", "replace"))
     except json.JSONDecodeError:
-        uploaded = {}
-    check("上传返回 200", status == 200, str(status))
-    document = uploaded.get("document") or {}
-    doc_id = document.get("doc_id")
-    check("拿到 doc_id", bool(doc_id), str(doc_id))
-    check("大小与源文件一致", document.get("size") == len(data), f"{document.get('size')} vs {len(data)}")
-    check("算出了 sha256", len(str(document.get("sha256") or "")) == 64)
-    if not doc_id:
-        return 1
+        legacy_body = {}
+    check("旧样式上传仍返回 200", legacy_status == 200, f"status={legacy_status}")
+    legacy_document = legacy_body.get("document") or {}
+    legacy_doc_id = legacy_document.get("doc_id")
+    check("旧样式也能拿到 doc_id", bool(legacy_doc_id), str(legacy_doc_id))
+    check("旧样式大小一致", legacy_document.get("size") == len(data),
+          f"{legacy_document.get('size')} vs {len(data)}")
+    check("旧样式 sha256 与新样式一致（同一份内容）",
+          legacy_document.get("sha256") == document.get("sha256"),
+          f"{legacy_document.get('sha256')} vs {document.get('sha256')}")
+    check("旧样式的 meta 也带 kb_code", legacy_document.get("kb_code") == "kb-legacy",
+          str(legacy_document.get("kb_code")))
+    assert_upload_envelope("旧样式", legacy_document, legacy_body)
+    check("两种样式的 doc_id 不同（各自独立成文档）",
+          bool(legacy_doc_id) and legacy_doc_id != doc_id,
+          f"{legacy_doc_id} vs {doc_id}")
 
     try:
         # ------------------------------------------------------------ #
@@ -271,14 +413,41 @@ def main() -> int:
         # ------------------------------------------------------------ #
         print("\n-- 9. 文档列表与删除 --")
         status, docs = get_json("/documents")
-        check("文档出现在列表里",
-              any(d.get("doc_id") == doc_id for d in (docs.get("documents") or [])), "")
+        listing = docs.get("documents") or []
+        entry = next((d for d in listing if d.get("doc_id") == doc_id), None)
+        check("文档出现在列表里", entry is not None, "")
+        if entry is not None:
+            check("列表项带 storage 信息（bucket/backend/path）",
+                  isinstance(entry.get("storage"), dict)
+                  and "bucket" in entry["storage"] and "backend" in entry["storage"]
+                  and "path" in entry["storage"],
+                  str(entry.get("storage"))[:140])
+            check("列表项带 warnings 数组", isinstance(entry.get("warnings"), list),
+                  str(entry.get("warnings"))[:100])
+        check("旧样式上传的文档也在列表里",
+              any(d.get("doc_id") == legacy_doc_id for d in listing), str(legacy_doc_id))
         status, detail = get_json(f"/documents/{doc_id}")
         check("详情带最近一次 run", status == 200 and isinstance(detail.get("run"), dict), "")
+        check("详情也带 storage", isinstance((detail.get("document") or {}).get("storage"), dict),
+              str((detail.get("document") or {}).get("storage"))[:120])
+
+        # 跑一次流水线后的 run 必须带 warnings 数组（文本类文件不该有格式警告）
+        status, after = get_json(f"/documents/{doc_id}")
+        run_after = after.get("run") or {}
+        check("run 顶层带 warnings 数组", isinstance(run_after.get("warnings"), list),
+              str(run_after.get("warnings"))[:120])
+        check(".md 是文本类 → 没有 emulate 格式警告",
+              not any(str(w.get("code")) == "emulate_binary_format"
+                      for w in (run_after.get("warnings") or [])),
+              str(run_after.get("warnings"))[:140])
+
         status, _ = request("DELETE", f"/documents/{doc_id}")
         check("删除文档成功", status == 200, str(status))
         status, _ = get_json(f"/documents/{doc_id}")
         check("删除后再取返回 404", status == 404, str(status))
+
+        status, _ = request("DELETE", f"/documents/{legacy_doc_id}")
+        check("删除旧样式上传的文档成功（收尾清理）", status == 200, str(status))
 
         # ------------------------------------------------------------ #
         print("\n-- 10. 静态兜底页 --")

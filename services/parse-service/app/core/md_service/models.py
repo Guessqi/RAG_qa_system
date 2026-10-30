@@ -10,6 +10,7 @@ class MdImageKind:
     DATA_URI = "data_uri"        # ![alt](data:image/png;base64,...)
     LOCAL_FILE = "local_file"    # ![alt](./img/a.png) / ![alt](C:\img\a.png)
     REMOTE_URL = "remote_url"    # ![alt](https://host/a.png)
+    DEFERRED_ASSET = "deferred_asset"  # reemoon-asset://{occurrence_index}
     UNRESOLVED = "unresolved"    # 未知 scheme / 文件不存在 / 超限 / 远程被禁用
 
 
@@ -23,6 +24,10 @@ class MdParseOptions:
     upload_images: Optional[bool] = None   # None -> config.MD_IMAGE_UPLOAD_ENABLED
     use_retry: Optional[bool] = None       # None -> config.MD_IMAGE_RECOGNIZE_WITH_RETRY
     source_offset: int = 0                 # 外部增量解析时复用的起始图片序号
+    heading_path: list[str] = field(default_factory=list)
+    segment_index: int = 0
+    segment_start_line: int = 0
+    segment_end_line: int = 0
 
 
 @dataclass
@@ -36,6 +41,7 @@ class MdImageRef:
     payload: bytes = b""               # 解析成功后的图片字节
     mime_type: Optional[str] = None
     path: Optional[str] = None         # 本地文件解析后的绝对路径
+    occurrence_index: int = -1         # MD 导入阶段图片出现顺序
     error: Optional[str] = None
 
 

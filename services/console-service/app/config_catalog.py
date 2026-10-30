@@ -104,6 +104,15 @@ SOURCES: tuple[ServiceSource, ...] = (
         "embed",
         ("services/embed-service/app/main.py",),
     ),
+    ServiceSource(
+        "storage",
+        "存储服务",
+        # 图片/附件的落盘位置：STORAGE_BACKEND = local | minio | oss。
+        # 它替代主服务那个 /v1/internal/images/upload —— 解析器零改动，
+        # 只把 IMAGE_STORAGE_API_URL 指到 :10020。
+        "services/storage-service/app/settings.py",
+        "storage",
+    ),
 )
 
 # helper 名 → kind

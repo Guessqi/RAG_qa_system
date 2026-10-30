@@ -2,6 +2,7 @@ import logging
 from typing import Any, Dict, List
 
 from app.core.img_service import image_uploader
+from app.core.img_service import deferred
 from app.core.utils import config
 
 from .blocks import DocxBlockParser
@@ -111,6 +112,7 @@ class DocxNativeParser:
                     image_state=image_state,
                     attempt=attempt,
                     batch_size=max(0, int(config.DOCX_IMAGE_BATCH_SIZE)),
+                    defer_upload=deferred.is_defer_mode(),
                 )
 
             section_tracker = DocxSectionTracker()
@@ -131,11 +133,12 @@ class DocxNativeParser:
 
             items = self._read_items(sink)
 
-            if image_queue is not None:
+            if image_queue is not None and not deferred.is_defer_mode():
                 resolved = image_queue.resolve()
                 items = self._replace_placeholders(items, resolved)
 
-            self._assert_no_pending(items)
+            if not deferred.is_defer_mode():
+                self._assert_no_pending(items)
             success = True
             return items
 

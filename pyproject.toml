@@ -15,6 +15,7 @@ members = [
     "services/embed-service",
     "services/orchestrator",
     "services/console-service",
+    "services/storage-service",
 ]
 
 [tool.uv.sources]

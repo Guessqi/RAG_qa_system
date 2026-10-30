@@ -12,6 +12,8 @@ from functools import partial
 
 import requests
 
+from app.core.heartbeat import begin_external_wait, end_external_wait
+from app.core.img_service.image_call_gate import serialize_image_call
 from app.core.utils import config
 
 """图片上传到 reemoon-ai-sys MinIO 的客户端。
@@ -128,6 +130,7 @@ def _safe_suffix(filename: str, mime_type: Optional[str]) -> str:
         return suffix
     return _MIME_TO_EXT.get((mime_type or "").lower(), ".bin")
 
+@serialize_image_call("upload")
 def _post_image_upload(
     api_url: str,
     headers: Dict[str, str],
@@ -140,22 +143,36 @@ def _post_image_upload(
     digest: str,
 ) -> requests.Response:
     """单次图片上传 HTTP 请求。重试由 retry.call_with_retry 负责。"""
-    response = requests.post(
-        api_url,
-        headers=headers,
-        files={
-            "file": (filename, data, mime_type),
-        },
-        data={
-            "document_id": document_id,
-            "source_type": source_type,
-            "source_ref": source_ref,
-            "sha256": digest,
-        },
-        timeout=int(config.IMAGE_STORAGE_TIMEOUT),
+    begin_external_wait(
+        "image_upload",
+        min(
+            float(config.HEARTBEAT_LEASE_MAX_SECONDS),
+            float(config.IMAGE_STORAGE_TIMEOUT + 10),
+        ),
+        reason=source_type,
     )
-    response.raise_for_status()
-    return response
+    try:
+        response = requests.post(
+            api_url,
+            headers=headers,
+            files={
+                "file": (filename, data, mime_type),
+            },
+            data={
+                "document_id": document_id,
+                "source_type": source_type,
+                "source_ref": source_ref,
+                "sha256": digest,
+            },
+            timeout=int(config.IMAGE_STORAGE_TIMEOUT),
+        )
+        response.raise_for_status()
+        result = response
+    except Exception as ex:
+        end_external_wait("image_upload", success=False, error=str(ex))
+        raise
+    end_external_wait("image_upload", success=True)
+    return result
 
 def upload_image(
     data: bytes,
@@ -308,6 +325,11 @@ def upload_image(
         "image_upload_status": "success",
         "image_minio_bucket": bucket,
         "image_minio_path": object_path,
+        "image_sha256": str(data_payload.get("sha256") or digest),
+        "image_size_bytes": int(data_payload.get("size") or len(data)),
+        "image_mime_type": str(
+            data_payload.get("mime_type") or mime_type
+        ).lower(),
     }
     # 内部回滚字段：旧版主服务不返回时保持未知，宁可不删也不能误删历史对象。
     if "object_created" in data_payload:

@@ -18,6 +18,14 @@ _IMAGE_RE = re.compile(
     r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)",
     re.DOTALL,
 )
+_HTML_IMG_RE = re.compile(
+    r"<img\b[^>]*?\bsrc\s*=\s*(?P<quote>[\"'])(?P<src>.*?)(?P=quote)[^>]*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_ALT_RE = re.compile(
+    r"\balt\s*=\s*(?P<quote>[\"'])(?P<alt>.*?)(?P=quote)",
+    re.IGNORECASE | re.DOTALL,
+)
 _HEADING_RE = re.compile(
     r"^(?P<level>#{1,6})\s+(?P<title>.+?)\s*#*\s*$"
 )
@@ -140,7 +148,7 @@ def extract_images_with_markers(
     *,
     start_index: int = 0,
 ) -> Tuple[str, List[MdImageRef]]:
-    """把代码围栏外的 Markdown 图片替换成内部标记。"""
+    """把代码围栏外的 Markdown / HTML 图片替换成内部标记。"""
 
     refs: List[MdImageRef] = []
     parts: List[str] = []
@@ -151,14 +159,35 @@ def extract_images_with_markers(
             parts.append(line)
             continue
 
-        cursor = 0
+        matches = []
         for match in _IMAGE_RE.finditer(line):
-            parts.append(line[cursor:match.start()])
-
-            alt = (match.group("alt") or "").strip()
             raw_ref = (match.group("ref") or "").strip()
             if raw_ref.startswith("<") and raw_ref.endswith(">"):
                 raw_ref = raw_ref[1:-1].strip()
+            matches.append(
+                (
+                    match.start(),
+                    match.end(),
+                    (match.group("alt") or "").strip(),
+                    raw_ref,
+                )
+            )
+        for match in _HTML_IMG_RE.finditer(line):
+            alt_match = _HTML_ALT_RE.search(match.group(0))
+            matches.append(
+                (
+                    match.start(),
+                    match.end(),
+                    (alt_match.group("alt") if alt_match else "").strip(),
+                    (match.group("src") or "").strip(),
+                )
+            )
+
+        cursor = 0
+        for start, end, alt, raw_ref in sorted(matches, key=lambda item: item[0]):
+            if start < cursor:
+                continue
+            parts.append(line[cursor:start])
 
             index = start_index + len(refs)
             refs.append(
@@ -170,7 +199,7 @@ def extract_images_with_markers(
                 )
             )
             parts.append(build_image_marker(index))
-            cursor = match.end()
+            cursor = end
 
         parts.append(line[cursor:])
 

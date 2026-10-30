@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>storage-service · 可插拔对象存储</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.6 ui-sans-serif, system-ui, "Segoe UI", sans-serif; margin: 0; padding: 32px; max-width: 960px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 24px; opacity: .7; }
+  code, pre { font-family: ui-monospace, Consolas, monospace; }
+  pre { background: rgba(127,127,127,.12); padding: 12px 14px; border-radius: 8px; overflow: auto; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0 20px; }
+  th, td { border: 1px solid rgba(127,127,127,.35); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: rgba(127,127,127,.12); font-weight: 600; }
+  .k { opacity: .7; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; background: rgba(127,127,127,.18); font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>storage-service <span class="badge" id="ver">…</span></h1>
+  <p class="sub">可插拔对象存储后端（<code>local</code> / <code>minio</code> / <code>oss</code>），
+     逐字段实现解析服务的图片上传 / 回滚删除契约。</p>
+
+  <h2 style="font-size:16px">当前状态（实时读 <code>/health</code>）</h2>
+  <pre id="health">加载中…</pre>
+
+  <h2 style="font-size:16px">路由</h2>
+  <table>
+    <tr><th>方法</th><th>路径</th><th>说明</th></tr>
+    <tr><td>POST</td><td><code id="r-upload">/v1/internal/images/upload</code></td>
+        <td>multipart/form-data：<code>file</code> + <code>document_id</code> /
+            <code>source_type</code> / <code>source_ref</code> / <code>sha256</code>；
+            需要 <code>X-Internal-Token</code></td></tr>
+    <tr><td>POST</td><td><code id="r-delete">/v1/internal/images/delete</code></td>
+        <td>application/json：<code>document_id</code> / <code>bucket</code> /
+            <code>object_name</code> / <code>source_type</code> / <code>source_ref</code></td></tr>
+    <tr><td>GET</td><td><code>/health</code></td><td>配置与后端可用性（密钥只显示"是否已配置"）</td></tr>
+  </table>
+
+  <h2 style="font-size:16px">自检 / 启动</h2>
+  <pre>cd services\storage-service
+$env:PYTHONPATH="$PWD\..\..\packages\ingest_contracts\src;$PWD"
+python -m tests.selfcheck      # 离线自检（含真机 multipart 往返）
+python -m app.server           # 默认 :10020</pre>
+  <p class="sub">完整契约与字段对照见服务根目录的 <code>API.md</code>。</p>
+
+<script>
+fetch("health").then(r => r.json()).then(d => {
+  document.getElementById("ver").textContent = "v" + (d.service ? "" : "");
+  document.getElementById("health").textContent = JSON.stringify(d, null, 2);
+  if (d.endpoints) {
+    document.getElementById("r-upload").textContent = d.endpoints.upload;
+    document.getElementById("r-delete").textContent = d.endpoints.delete;
+  }
+}).catch(err => {
+  document.getElementById("health").textContent = "读取 /health 失败：" + err;
+});
+</script>
+</body>
+</html>

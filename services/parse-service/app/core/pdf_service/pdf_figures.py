@@ -17,6 +17,7 @@ from typing import (
 )
 
 from app.core.img_service import image_recognizer, image_uploader
+from app.core.heartbeat import advance_progress
 from app.core.img_service.image_uploader import ImageDeleteError
 from app.core.img_service import ocr_client
 from app.core.img_service import vlm_client
@@ -370,6 +371,7 @@ def recognize_figures(
             **image_uploader.public_image_upload_meta(upload_meta),
         })
         figure_items.append(prepared)
+        advance_progress("pdf_figure", current=page, unit="figure")
         logger.info(
             '图片区域完成: page=%s, label=%s, content_type=%s, text_len=%s',
             page, region['label'], prepared.get('content_type'), len(prepared['text']),

@@ -7,6 +7,10 @@
 * **放开 CORS**：前端可能不经 Vite 代理直连（例如把 dist 丢到别的静态服务器上），
   本控制台只监听回环地址，放开 CORS 的风险可接受。
 * 静态目录只放一个**API 索引页**兜底；真正的界面是 ``console-ui/``（SoybeanAdmin）。
+* ``POST /upload`` **同时接受两种请求体**（multipart/form-data 与原始字节流 +
+  ``X-File-Name``），并统一落到"本地副本 + storage-service（``purpose=document``）"。
+  对外信封 ``{ok, document}`` 保持不变，只在 ``document`` 里新增 ``storage``，
+  并在降级时给出 ``warnings``。
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from .config_store import (
     preview_text,
     reset_overrides,
 )
+from .multipart import MultipartError, MultipartPart, is_multipart, parse_multipart
 from .pipeline import run_pipeline
 from .settings import STATIC_DIR, ConsoleSettings
 from .storage import (
@@ -36,6 +41,7 @@ from .storage import (
     list_documents,
     load_meta,
     save_upload,
+    storage_state,
 )
 
 VERSION = "0.1.0"
@@ -55,6 +61,41 @@ _COMPONENT_RE = re.compile(r"^/components/(?P<key>[^/]+)$")
 _COMPONENT_TEST_RE = re.compile(r"^/components/(?P<key>[^/]+)/test$")
 _SERVICE_ACTION_RE = re.compile(r"^/services/(?P<name>[^/]+)/(?P<action>start|stop|restart)$")
 _SERVICE_LOG_RE = re.compile(r"^/services/(?P<name>[^/]+)/log$")
+
+MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+"""multipart 请求体的额外余量（boundary + 每段头部 + 普通字段）。
+
+``CONSOLE_MAX_UPLOAD_BYTES`` 管的是**文件本身**的大小，而 multipart 的
+``Content-Length`` 总是比文件大一点。不给余量就会把"刚好卡在上限"的合法上传误判成 413。
+"""
+
+
+def upload_auth_error(settings: ConsoleSettings, token: str | None) -> str | None:
+    """``POST /upload`` 的鉴权判定；返回可读错误（``None`` = 放行）。
+
+    三态，刻意做成"默认零影响、开了就必须严格"：
+
+    * ``CONSOLE_REQUIRE_INTERNAL_TOKEN=false``（**默认**）→ 一律放行。现有前端
+      （``console-ui/``）用的是不带令牌的原始字节流，不能被一脚踢死；
+    * ``true`` → 必须带 ``X-Internal-Token``，且与 ``CONSOLE_STORAGE_TOKEN``
+      （别名 ``STORAGE_INTERNAL_TOKEN`` / ``INTERNAL_IMAGE_UPLOAD_TOKEN``）一致；
+    * ``true`` 但**没配令牌** → 也拒绝。否则"开关打开了、却没有任何保护"是最难发现的
+      配置错误 —— 响亮失败比静默放行好。
+    """
+    if not settings.require_internal_token:
+        return None
+    expected = (settings.storage_token or "").strip()
+    if not expected:
+        return (
+            "CONSOLE_REQUIRE_INTERNAL_TOKEN=true 但没有配置 CONSOLE_STORAGE_TOKEN"
+            "（别名 STORAGE_INTERNAL_TOKEN / INTERNAL_IMAGE_UPLOAD_TOKEN），无法校验上传请求"
+        )
+    provided = (token or "").strip()
+    if provided and provided == expected:
+        return None
+    if not provided:
+        return "缺少 X-Internal-Token 请求头"
+    return "X-Internal-Token 与 CONSOLE_STORAGE_TOKEN 不匹配"
 
 
 class ApiError(Exception):
@@ -81,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Content-Type, X-File-Name, X-Kb-Code, X-Business-Domain-Code",
+            "Content-Type, X-File-Name, X-Kb-Code, X-Business-Domain-Code, X-Internal-Token",
         )
 
     def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
@@ -352,12 +393,59 @@ class Handler(BaseHTTPRequestHandler):
     # 上传与文档
     # ----------------------------------------------------------------- #
     def _h_upload(self, _path: str, _query: dict[str, Any]) -> None:
-        raw_name = self.headers.get("X-File-Name") or ""
-        name = urllib.parse.unquote(raw_name).strip() or "unnamed"
-        data = self._read_body()
+        """``POST /upload``：**两种请求体都接受**，落到同一套存储 + 元数据。
+
+        1. **multipart/form-data**（新，与解析器同一样式）：字段 ``file``（必填），
+           可选 ``document_id`` / ``kb_code`` / ``business_domain_code`` /
+           ``source_type``。**先试这一种**；
+        2. **原始字节流 + ``X-File-Name``**（旧，``console-ui/`` 现在用的就是它）：
+           必须继续支持，前端一个字都不用改。
+
+        两种最终都调 ``save_upload()`` —— 所以本地副本、storage-service 落点、
+        ``meta.json`` 字段、响应形状完全一致（同一套存储 + 元数据）。
+        """
+        settings = self.settings
+        denied = upload_auth_error(settings, self.headers.get("X-Internal-Token"))
+        if denied:
+            self._fail("unauthorized", denied, 401)
+            return
+
+        content_type = self.headers.get("Content-Type") or ""
+        multipart = is_multipart(content_type)
+        # 先看声明的长度：超限直接 413，不必先把几十 MB 读进内存再拒绝。
+        declared = self._declared_length()
+        limit = int(settings.max_upload_bytes)
+        if declared is not None and declared > limit + (
+            MULTIPART_OVERHEAD_BYTES if multipart else 0
+        ):
+            self._fail(
+                "too_large",
+                f"请求体 {declared} 字节超过上限 {limit} 字节（CONSOLE_MAX_UPLOAD_BYTES）",
+                413,
+            )
+            return
+
+        body = self._read_body()
+        if not body:
+            raise ApiError("empty_file", "上传内容为空")
+
+        if multipart:
+            name, data, extra = self._parse_multipart_upload(content_type, body)
+        else:
+            raw_name = self.headers.get("X-File-Name") or ""
+            name = urllib.parse.unquote(raw_name).strip() or "unnamed"
+            data = body
+            extra = {
+                "kb_code": (self.headers.get("X-Kb-Code") or "").strip(),
+                "business_domain_code": (
+                    self.headers.get("X-Business-Domain-Code") or ""
+                ).strip(),
+                "document_id": "",
+                "source_type": "",
+            }
+
         if not data:
             raise ApiError("empty_file", "上传内容为空")
-        limit = self.settings.max_upload_bytes
         if len(data) > limit:
             self._fail(
                 "too_large",
@@ -365,13 +453,61 @@ class Handler(BaseHTTPRequestHandler):
                 413,
             )
             return
+
         document = save_upload(
             name,
             data,
-            kb_code=(self.headers.get("X-Kb-Code") or "").strip(),
-            business_domain_code=(self.headers.get("X-Business-Domain-Code") or "").strip(),
+            kb_code=extra["kb_code"],
+            business_domain_code=extra["business_domain_code"],
+            document_id=extra["document_id"],
+            source_type=extra["source_type"],
+            settings=settings,
         )
-        self._ok(document={k: v for k, v in document.items() if k != "runs"})
+        warnings = list(document.get("warnings") or [])
+        self._ok(
+            # 对外形状仍是 {ok, document}：document 里**新增** storage 与 warnings，
+            # 老字段一个没少（前端依赖）。
+            document={k: v for k, v in document.items() if k != "runs"},
+            warnings=warnings,
+        )
+
+    def _declared_length(self) -> int | None:
+        try:
+            return int(self.headers.get("Content-Length") or 0) or None
+        except ValueError:
+            return None
+
+    def _parse_multipart_upload(
+        self, content_type: str, body: bytes
+    ) -> tuple[str, bytes, dict[str, str]]:
+        """解析 multipart 上传体 → ``(文件名, 文件字节, 其余字段)``。"""
+        try:
+            fields = parse_multipart(content_type, body)
+        except MultipartError as exc:
+            raise ApiError("invalid_multipart", str(exc)) from exc
+
+        file_part: MultipartPart | None = fields.get("file")
+        if file_part is None or not file_part.data:
+            raise ApiError(
+                "empty_file", "multipart 请求体里缺少 file 字段（或 file 内容为空）"
+            )
+
+        def field(name: str) -> str:
+            part = fields.get(name)
+            if part is None:
+                return ""
+            return part.data.decode("utf-8", errors="replace").strip()
+
+        return (
+            (file_part.filename or "").strip() or "unnamed",
+            file_part.data,
+            {
+                "kb_code": field("kb_code") or field("kb_code_code"),
+                "business_domain_code": field("business_domain_code"),
+                "document_id": field("document_id"),
+                "source_type": field("source_type"),
+            },
+        )
 
     def _h_documents(self, _path: str, _query: dict[str, Any]) -> None:
         self._ok(documents=list_documents())
@@ -385,7 +521,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("not_found", f"文档不存在：{doc_id}", 404)
         run = latest_run(doc_id)
         self._ok(
-            document={k: v for k, v in meta.items() if k != "runs"},
+            document={
+                **{k: v for k, v in meta.items() if k != "runs"},
+                "storage": storage_state(meta),
+                "warnings": list(meta.get("warnings") or []),
+            },
             run=run,
         )
 
@@ -399,14 +539,19 @@ class Handler(BaseHTTPRequestHandler):
         payload = self._read_json()
         run = run_pipeline(self.settings, doc_id, payload)
         self._ok(
-            document={k: v for k, v in meta.items() if k != "runs"},
+            document={
+                **{k: v for k, v in meta.items() if k != "runs"},
+                "storage": storage_state(meta),
+                "warnings": list(meta.get("warnings") or []),
+            },
             run=run,
         )
 
     def _h_delete_document(self, path: str, _query: dict[str, Any]) -> None:
         match = _DOC_RE.match(path)
         assert match is not None
-        if not delete_document(match.group("doc_id")):
+        # 顺带删掉 storage-service 里的对象（幂等，"已不存在"算成功）。
+        if not delete_document(match.group("doc_id"), settings=self.settings):
             raise ApiError("not_found", f"文档不存在：{match.group('doc_id')}", 404)
         self._ok(deleted=match.group("doc_id"))
 
@@ -438,6 +583,15 @@ def serve(settings: ConsoleSettings | None = None) -> None:
     print(f"[console] 项目根  : {PROJECT_ROOT}", flush=True)
     print(f"[console] 覆盖文件: {OVERRIDES_FILE}", flush=True)
     print(f"[console] 受管服务: {sorted(cfg.managed_services)}", flush=True)
+    print(
+        f"[console] 对象存储: "
+        + (
+            f"{cfg.storage_url}{cfg.storage_upload_path}（purpose=document）"
+            if cfg.storage_enabled
+            else "已关闭（CONSOLE_STORAGE_ENABLED=false，只落本地副本）"
+        ),
+        flush=True,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -449,6 +603,7 @@ def serve(settings: ConsoleSettings | None = None) -> None:
 
 def main() -> int:
     import argparse
+    import dataclasses
 
     parser = argparse.ArgumentParser(description="摄入链路控制台后端")
     parser.add_argument("--host", default="")
@@ -456,12 +611,12 @@ def main() -> int:
     args = parser.parse_args()
 
     base = ConsoleSettings.from_env()
-    settings = ConsoleSettings(
+    # 用 dataclasses.replace 而不是**重新构造**：手写构造会静默丢掉新增的字段
+    # （storage_* 那几个就是这么差点被丢掉的），replace 只覆盖显式指定的项。
+    settings = dataclasses.replace(
+        base,
         host=args.host or base.host,
         port=args.port or base.port,
-        max_upload_bytes=base.max_upload_bytes,
-        preview_chars=base.preview_chars,
-        python=base.python,
     )
     serve(settings)
     return 0

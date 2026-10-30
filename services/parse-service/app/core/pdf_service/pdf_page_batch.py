@@ -2,12 +2,9 @@ import logging
 import os
 import tempfile
 import threading
-import contextvars
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
-from operator import itemgetter
 from typing import Any, Dict, List, Optional, Tuple
-from app.core.img_service import retry
+from app.core.img_service import deferred, image_uploader, retry
+from app.core.heartbeat import advance_progress
 
 import pypdfium2 as pdfium
 
@@ -33,6 +30,8 @@ class PdfPageBatchProcessor:
         pdf_path: str,
         page_numbers: List[int],
         extra_figure_regions: Optional[Dict[int, List[Dict[str, Any]]]] = None,
+        *,
+        enable_image_queue: bool = True,
     ) -> List[Dict[str, Any]]:
         """处理全部目标页，页面只分批，不截断丢弃。"""
         if not config.OCR_ENABLED:
@@ -55,7 +54,11 @@ class PdfPageBatchProcessor:
         all_items: List[Dict[str, Any]] = []
         page_vlm_used = 0
         image_queue = None
-        if config.PDF_IMAGE_QUEUE_ENABLED and config.PDF_FIGURE_ENABLED:
+        if (
+            enable_image_queue
+            and config.PDF_IMAGE_QUEUE_ENABLED
+            and config.PDF_FIGURE_ENABLED
+        ):
 
             image_queue = PdfImageTaskQueue(
                 source_path=pdf_path,
@@ -132,6 +135,193 @@ class PdfPageBatchProcessor:
             if image_queue is not None:
                 image_queue.close()
 
+    def process_deferred(
+        self,
+        pdf_path: str,
+        page_numbers: List[int],
+        extra_figure_regions: Optional[Dict[int, List[Dict[str, Any]]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """同步解析页面正文，仅把普通页内 Figure 生成为延迟任务。"""
+
+        if not config.OCR_ENABLED:
+            return []
+
+        full_page_pages = sorted({int(page) for page in page_numbers})
+        full_page_set = set(full_page_pages)
+        figure_regions = {
+            int(page): list(regions or [])
+            for page, regions in (extra_figure_regions or {}).items()
+            if int(page) not in full_page_set
+        }
+        output: List[Dict[str, Any]] = []
+
+        # 扫描页/页级图片属于正文来源，必须沿用原 PDF 同步链路。
+        # 这里显式关闭进程内图片队列，避免页级图片再次进入图片任务链。
+        if full_page_pages:
+            output.extend(
+                self.process(
+                    pdf_path=pdf_path,
+                    page_numbers=full_page_pages,
+                    extra_figure_regions=None,
+                    enable_image_queue=False,
+                )
+            )
+
+        if not figure_regions:
+            return output
+
+        prepared_targets = 0
+        pdf = pdfium.PdfDocument(pdf_path)
+        render_lock = threading.Lock()
+        targets = sorted(figure_regions)
+        try:
+            total_pages = len(pdf)
+            for page_no in targets:
+                if not (1 <= page_no <= total_pages):
+                    continue
+
+                page_path = None
+                try:
+                    page_path, page_size = self._render_page(
+                        pdf,
+                        render_lock,
+                        page_no,
+                    )
+                    src_size = pdf_figures._image_size(page_path)
+                    if not src_size:
+                        continue
+                    regions = pdf_figures._normalize_pdf_regions(
+                        figure_regions.get(page_no, []),
+                        src_size[0],
+                        src_size[1],
+                    )
+                    regions = pdf_figures._select_regions(
+                        regions,
+                        [],
+                        int(src_size[0]),
+                        int(src_size[1]),
+                    )
+
+                    for region_index, region in enumerate(
+                        regions
+                    ):
+                        crop_path = pdf_figures._crop_region(
+                            page_path,
+                            region["bbox"],
+                            1.0,
+                            1.0,
+                        )
+                        if not crop_path:
+                            continue
+                        try:
+                            source_ref = (
+                                f"page:{page_no};bbox:{region.get('bbox')}"
+                            )
+                            upload_meta = image_uploader.upload_local_image(
+                                crop_path,
+                                source_type="pdf_figure",
+                                source_ref=source_ref,
+                            )
+                            if upload_meta.get("image_upload_status") != "success":
+                                raise RuntimeError(
+                                    "PDF Figure 延迟识别上传失败: "
+                                    f"source_ref={source_ref}, "
+                                    f"error={upload_meta.get('image_upload_error')}"
+                                )
+                            output.append(deferred.build_pending_generic_image_item(
+                                upload_meta=upload_meta,
+                                text="[PDF 图片待识别]",
+                                task_id=f"pdf-figure:{page_no}:{region_index}",
+                                source_type="pdf_figure",
+                                source_ref=source_ref,
+                                metadata={
+                                    "page": page_no,
+                                    "bbox": region.get("bbox"),
+                                    "image_origin": "pdf_figure",
+                                    "figure_label": region.get("label"),
+                                    "figure_score": region.get("score"),
+                                },
+                            ))
+                        finally:
+                            pdf_figures._remove(crop_path)
+                finally:
+                    self._remove_file(page_path)
+                prepared_targets += 1
+                advance_progress(
+                    "pdf_figure_prepare",
+                    current=prepared_targets,
+                    total=len(targets),
+                    unit="page",
+                )
+        finally:
+            pdf.close()
+        return output
+
+    def recognize_deferred_page(
+        self,
+        *,
+        image_path: str,
+        page: int,
+        pdf_page_size: tuple[float, float],
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """对单张 PDF 渲染页执行完整 OCR/VLM，返回原始元素和尺寸。"""
+
+        page_result = ocr_client.recognize_page(image_path)
+        entry = {
+            "page": page,
+            "path": image_path,
+            "result": page_result,
+            "pdf_page_size": pdf_page_size,
+        }
+        items, _ = self._process_rendered_page(
+            entry=entry,
+            full_page_ocr_pages={page},
+            forced_figure_pages={},
+            page_vlm_used=0,
+            vlm_deadline=None,
+            image_queue=None,
+        )
+        return items, {
+            "width": int(page_result.get("width") or 0),
+            "height": int(page_result.get("height") or 0),
+        }
+
+    def recognize_deferred_pdf_page(
+        self,
+        *,
+        pdf_path: str,
+        page: int,
+        pdf_page_size: tuple[float, float] = (0.0, 0.0),
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """从原始 PDF 临时渲染一页并执行 OCR/VLM，不持久化页面图。"""
+
+        pdf = pdfium.PdfDocument(pdf_path)
+        page_path = None
+        render_lock = threading.Lock()
+        try:
+            if page < 1 or page > len(pdf):
+                raise ValueError(
+                    f"PDF 页码越界: page={page}, total={len(pdf)}"
+                )
+            page_path, actual_size = self._render_page(
+                pdf,
+                render_lock,
+                page,
+            )
+            effective_size = (
+                pdf_page_size
+                if pdf_page_size and any(pdf_page_size)
+                else actual_size
+            )
+            return self.recognize_deferred_page(
+                image_path=page_path,
+                page=page,
+                pdf_page_size=effective_size,
+            )
+        finally:
+            self._remove_file(page_path)
+            pdf.close()
+
     def _resolve_targets(
         self,
         pdf_path: str,
@@ -163,7 +353,7 @@ class PdfPageBatchProcessor:
         vlm_deadline: Optional[float],
         image_queue=None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """处理一个页范围批次，阶段 A 并发 OCR，阶段 B 串行 VLM。"""
+        """逐页执行 OCR 与 VLM，任一时刻只处理一张页面图片。"""
         targets = sorted(
             page for page in page_numbers
             if 1 <= page <= total_pages
@@ -173,74 +363,32 @@ class PdfPageBatchProcessor:
 
         items: List[Dict[str, Any]] = []
         render_lock = threading.Lock()
-        render_worker = partial(self._render_and_ocr, pdf, render_lock)
-        workers = max(
-            1,
-            min(config.OCR_PAGE_WORKERS, max(1, len(targets))),
-        )
 
-        if workers <= 1:
-            for page_no in targets:
-                rendered: List[Dict[str, Any]] = []
-                try:
-                    got = self._render_and_ocr(
-                        pdf,
-                        render_lock,
-                        page_no,
+        for page_no in targets:
+            rendered: List[Dict[str, Any]] = []
+            try:
+                got = self._render_and_ocr(
+                    pdf,
+                    render_lock,
+                    page_no,
+                )
+                if got:
+                    rendered.append(got)
+
+                for entry in rendered:
+                    page_items, page_vlm_used = (
+                        self._process_rendered_page(
+                            entry=entry,
+                            full_page_ocr_pages=full_page_ocr_pages,
+                            forced_figure_pages=forced_figure_pages,
+                            page_vlm_used=page_vlm_used,
+                            vlm_deadline=vlm_deadline,
+                            image_queue=image_queue,
+                        )
                     )
-                    if got:
-                        rendered.append(got)
-
-                    for entry in rendered:
-                        page_items, page_vlm_used = (
-                            self._process_rendered_page(
-                                entry=entry,
-                                full_page_ocr_pages=full_page_ocr_pages,
-                                forced_figure_pages=forced_figure_pages,
-                                page_vlm_used=page_vlm_used,
-                                vlm_deadline=vlm_deadline,
-                                image_queue=image_queue,
-                            )
-                        )
-                        items.extend(page_items)
-                finally:
-                    self._cleanup_rendered_pages(rendered)
-
-            return items, page_vlm_used
-
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for start in range(0, len(targets), workers):
-                window = targets[start:start + workers]
-                rendered: List[Dict[str, Any]] = []
-                try:
-                    futures = [
-                        pool.submit(
-                            contextvars.copy_context().run,
-                            render_worker,
-                            page_no,
-                        )
-                        for page_no in window
-                    ]
-                    for future in futures:
-                        got = future.result()
-                        if got:
-                            rendered.append(got)
-
-                    rendered.sort(key=itemgetter('page'))
-                    for entry in rendered:
-                        page_items, page_vlm_used = (
-                            self._process_rendered_page(
-                                entry=entry,
-                                full_page_ocr_pages=full_page_ocr_pages,
-                                forced_figure_pages=forced_figure_pages,
-                                page_vlm_used=page_vlm_used,
-                                vlm_deadline=vlm_deadline,
-                                image_queue=image_queue,
-                            )
-                        )
-                        items.extend(page_items)
-                finally:
-                    self._cleanup_rendered_pages(rendered)
+                    items.extend(page_items)
+            finally:
+                self._cleanup_rendered_pages(rendered)
 
         return items, page_vlm_used
 
@@ -303,6 +451,7 @@ class PdfPageBatchProcessor:
                 page_no,
             )
             page_result = ocr_client.recognize_page(tmp_path)
+            advance_progress("pdf_page_ocr", current=page_no, unit="page")
             return {
                 'page': page_no,
                 'path': tmp_path,
@@ -414,6 +563,7 @@ class PdfPageBatchProcessor:
                 len(figure_items),
                 len(page_vlm_items),
             )
+            advance_progress("pdf_page_merge", current=page_no, unit="page")
         except Exception as ex:
             raise RuntimeError(f"第 {page_no} 页 OCR/VLM 处理失败") from ex
         finally:

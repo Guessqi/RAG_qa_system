@@ -150,8 +150,16 @@ class MarkdownService:
                     )
                 )
 
-        out = self._apply_heading_paths(out, headings)
-        out = _renumber_items(out)
+        out = self._apply_heading_paths(
+            out,
+            headings,
+            initial_path=list(parse_options.heading_path or []),
+        )
+        out = _renumber_items(
+            out,
+            segment_index=int(parse_options.segment_index or 0),
+            source_offset=int(parse_options.source_offset or 0),
+        )
         if not out:
             raise ValueError(f"Markdown 未解析出任何内容: {md_path}")
 
@@ -524,9 +532,15 @@ class MarkdownService:
         self,
         items: List[Dict[str, Any]],
         headings: List[Dict[str, Any]],
+        *,
+        initial_path: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         heading_cursor = 0
-        stack: List[Tuple[int, str]] = []
+        stack: List[Tuple[int, str]] = [
+            (index + 1, str(title))
+            for index, title in enumerate(initial_path or [])
+            if str(title).strip()
+        ]
 
         for item in items:
             metadata = item.setdefault("metadata", {})
@@ -598,6 +612,9 @@ def _html_to_text(value: str) -> str:
 
 def _renumber_items(
     items: Iterable[Dict[str, Any]],
+    *,
+    segment_index: int = 0,
+    source_offset: int = 0,
 ) -> List[Dict[str, Any]]:
     result: List[Dict[str, Any]] = []
     for item in items:
@@ -607,6 +624,10 @@ def _renumber_items(
         normalized["element_id"] = str(len(result))
         normalized.setdefault("doc_id", None)
         normalized.setdefault("parent_id", None)
+        metadata = normalized.setdefault("metadata", {})
+        metadata["segment_index"] = int(segment_index)
+        metadata["segment_element_index"] = len(result)
+        metadata["source_offset"] = int(source_offset)
         result.append(normalized)
     return result
 

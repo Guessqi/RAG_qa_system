@@ -18,6 +18,7 @@ from app.core.img_service.vlm_client import VlmClientError
 from app.core.utils import config
 
 from .exceptions import DocxImageError, DocxVisualRasterError
+from .vml import vml_relationship_id
 from .visual_rasterizer import prepare_docx_image
 
 logger = logging.getLogger(__name__)
@@ -42,64 +43,29 @@ class DocxImageProcessor:
         """
         ignored = set(ignore_relationship_ids or ())
         refs: List[Dict[str, Any]] = []
-        drawing_rids: Set[str] = set()
-        blips = paragraph._p.xpath(".//a:blip")
 
-        for blip in blips:
-            rid = blip.get(qn("r:embed"))
-            if not rid or rid in ignored:
-                continue
-            drawing_rids.add(rid)
+        visuals = list(self._iter_visual_units(paragraph))
+        if not visuals:
+            return self._extract_legacy_refs(
+                paragraph,
+                document,
+                ignored=ignored,
+            )
 
-            rel = document.part.rels.get(rid)
-            if rel is None or not hasattr(rel, "target_part"):
-                continue
-
-            part = rel.target_part
-            width_px, height_px = self._display_size_px(blip)
-
-            refs.append({
-                "relationship_id": rid,
-                "blob": part.blob,
-                "part_name": str(part.partname),
-                "content_type": part.content_type,
-                "width_px": width_px,
-                "height_px": height_px,
-            })
-
-        # VML 图片（WPS/旧版 Word）同样进入局部栅格化链路。
-        vml_image_data_xpath = (
-            ".//*[local-name()='imagedata' and "
-            "namespace-uri()='urn:schemas-microsoft-com:vml']"
-        )
-        for image_data in paragraph._p.xpath(vml_image_data_xpath):
-            rid = image_data.get(qn("r:id"))
-            if not rid:
-                try:
-                    rid = image_data.get(qn("o:relid"))
-                except (KeyError, ValueError):
-                    rid = None
-            if not rid or rid in ignored or rid in drawing_rids:
+        for visual_index, visual in enumerate(visuals):
+            visual_refs = self._extract_visual_refs(
+                visual,
+                document,
+                ignored=ignored,
+            )
+            if visual_refs:
+                refs.extend(visual_refs)
                 continue
 
-            rel = document.part.rels.get(rid)
-            if rel is None or not hasattr(rel, "target_part"):
-                continue
-
-            part = rel.target_part
-            refs.append({
-                "relationship_id": rid,
-                "blob": part.blob,
-                "part_name": str(part.partname),
-                "content_type": part.content_type,
-                "width_px": 0,
-                "height_px": 0,
-                "docx_image_source": "vml",
-            })
-
-        # 存在绘图对象但拿不到位图（EMF/WMF、SmartArt、Word 画布）
-        if not refs and self._has_unresolved_visual(paragraph):
-            refs.append({"unresolved_visual": True})
+            refs.append(self._unresolved_visual_ref(
+                visual,
+                visual_index=visual_index,
+            ))
 
         return refs
 
@@ -136,6 +102,9 @@ class DocxImageProcessor:
         """记录无法局部栅格化的图形；禁止图片格式问题触发 PDF。"""
         message = (
             "DOCX 图形没有可提取的图片 relationship，无法执行局部栅格化: "
+            f"kind={ref.get('docx_visual_kind') or 'unknown'}, "
+            f"graphic_uri={ref.get('docx_visual_graphic_uri') or ''}, "
+            f"visual_index={ref.get('docx_visual_index')}, "
             f"part={ref.get('part_name')}, source={source_path}"
         )
         unresolved_policy = str(
@@ -165,6 +134,207 @@ class DocxImageProcessor:
 
         return True
 
+    @staticmethod
+    def _iter_visual_units(paragraph):
+        """按文档顺序产出最外层视觉单元。
+
+        DrawingML 的 ``a:graphicData`` 用来区分同一个 ``w:drawing`` 内的
+        普通图片、SmartArt、图表等视觉对象。没有 ``a:graphicData`` 的
+        ``w:drawing`` 作为回退单元；VML 则以最外层 ``w:pict`` 为单位。
+
+        ``w:object`` 内的预览图由内嵌对象处理器接管，这里直接跳过，
+        但不能因为段落里存在 ``w:object`` 而跳过其他视觉单元。
+        """
+        expression = (
+            ".//a:graphicData[not(ancestor::a:graphicData)] | "
+            ".//w:drawing[not(.//a:graphicData)] | "
+            ".//w:pict[not(ancestor::w:pict)]"
+        )
+        for node in paragraph._p.xpath(expression):
+            if DocxImageProcessor._is_embedded_object_visual(node):
+                continue
+            yield node
+
+    @staticmethod
+    def _is_embedded_object_visual(visual) -> bool:
+        """判断视觉单元是否位于 ``w:object`` 内。"""
+        try:
+            return bool(visual.xpath(
+                "ancestor::*[local-name()='object' and "
+                "namespace-uri()='http://schemas.openxmlformats.org/"
+                "wordprocessingml/2006/main']"
+            ))
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    def _extract_visual_refs(
+        self,
+        visual,
+        document,
+        *,
+        ignored: Set[str],
+    ) -> List[Dict[str, Any]]:
+        """提取一个视觉单元内可上传、可识别的图片关系。"""
+        refs: List[Dict[str, Any]] = []
+        seen_rids: Set[str] = set()
+
+        blip_xpath = (
+            ".//*[local-name()='blip' and "
+            "namespace-uri()='http://schemas.openxmlformats.org/"
+            "drawingml/2006/main']"
+        )
+        for blip in visual.xpath(blip_xpath):
+            rid = blip.get(qn("r:embed"))
+            if not rid or rid in ignored or rid in seen_rids:
+                continue
+            seen_rids.add(rid)
+
+            rel = document.part.rels.get(rid)
+            if rel is None or not hasattr(rel, "target_part"):
+                continue
+
+            part = rel.target_part
+            blob = getattr(part, "blob", None)
+            if not blob:
+                continue
+
+            width_px, height_px = self._display_size_px(blip)
+            refs.append({
+                "relationship_id": rid,
+                "blob": blob,
+                "part_name": str(part.partname),
+                "content_type": part.content_type,
+                "width_px": width_px,
+                "height_px": height_px,
+            })
+
+        # VML 图片（WPS/旧版 Word）同样进入局部栅格化链路。
+        vml_image_data_xpath = (
+            ".//*[local-name()='imagedata' and "
+            "namespace-uri()='urn:schemas-microsoft-com:vml']"
+        )
+        for image_data in visual.xpath(vml_image_data_xpath):
+            rid = vml_relationship_id(image_data)
+            if not rid or rid in ignored or rid in seen_rids:
+                continue
+            seen_rids.add(rid)
+
+            rel = document.part.rels.get(rid)
+            if rel is None or not hasattr(rel, "target_part"):
+                continue
+
+            part = rel.target_part
+            blob = getattr(part, "blob", None)
+            if not blob:
+                continue
+
+            refs.append({
+                "relationship_id": rid,
+                "blob": blob,
+                "part_name": str(part.partname),
+                "content_type": part.content_type,
+                "width_px": 0,
+                "height_px": 0,
+                "docx_image_source": "vml",
+            })
+
+        return refs
+
+    def _extract_legacy_refs(
+        self,
+        paragraph,
+        document,
+        *,
+        ignored: Set[str],
+    ) -> List[Dict[str, Any]]:
+        """兼容没有标准视觉容器、直接挂图片节点的旧文档。
+
+        正常 OOXML 会走 ``_iter_visual_units``。该后备路径只服务旧版
+        WPS、异常文档和既有测试桩，保持原有多 occurrence 与 VML 去重语义。
+        """
+        refs: List[Dict[str, Any]] = []
+        drawing_rids: Set[str] = set()
+
+        for blip in paragraph._p.xpath(".//a:blip"):
+            rid = blip.get(qn("r:embed"))
+            if not rid or rid in ignored:
+                continue
+            drawing_rids.add(rid)
+
+            rel = document.part.rels.get(rid)
+            if rel is None or not hasattr(rel, "target_part"):
+                continue
+
+            part = rel.target_part
+            blob = getattr(part, "blob", None)
+            if not blob:
+                continue
+
+            width_px, height_px = self._display_size_px(blip)
+            refs.append({
+                "relationship_id": rid,
+                "blob": blob,
+                "part_name": str(part.partname),
+                "content_type": part.content_type,
+                "width_px": width_px,
+                "height_px": height_px,
+            })
+
+        vml_image_data_xpath = (
+            ".//*[local-name()='imagedata' and "
+            "namespace-uri()='urn:schemas-microsoft-com:vml']"
+        )
+        for image_data in paragraph._p.xpath(vml_image_data_xpath):
+            rid = vml_relationship_id(image_data)
+            if not rid or rid in ignored or rid in drawing_rids:
+                continue
+
+            rel = document.part.rels.get(rid)
+            if rel is None or not hasattr(rel, "target_part"):
+                continue
+
+            part = rel.target_part
+            blob = getattr(part, "blob", None)
+            if not blob:
+                continue
+
+            refs.append({
+                "relationship_id": rid,
+                "blob": blob,
+                "part_name": str(part.partname),
+                "content_type": part.content_type,
+                "width_px": 0,
+                "height_px": 0,
+                "docx_image_source": "vml",
+            })
+
+        return refs
+
+    @staticmethod
+    def _unresolved_visual_ref(
+        visual,
+        *,
+        visual_index: int,
+    ) -> Dict[str, Any]:
+        """为无法提取图片关系的视觉单元生成诊断引用。"""
+        tag = str(getattr(visual, "tag", "") or "")
+        local_name = tag.rsplit("}", 1)[-1] or "visual"
+        try:
+            uris = visual.xpath("./@uri")
+        except (AttributeError, TypeError, ValueError):
+            uris = []
+        graphic_uri = str(uris[0]) if uris else ""
+        return {
+            "unresolved_visual": True,
+            "docx_visual_kind": (
+                "vml" if local_name == "pict" else "drawing"
+            ),
+            "docx_visual_tag": local_name,
+            "docx_visual_index": visual_index,
+            "docx_visual_graphic_uri": graphic_uri,
+            "part_name": f"word/document.xml#{local_name}[{visual_index}]",
+        }
+
     def _upload_asset(
         self,
         ref: Dict[str, Any],
@@ -189,6 +359,50 @@ class DocxImageProcessor:
                 f"error={upload_meta.get('image_upload_error')}"
             )
         return upload_meta
+
+    def prepare_upload_asset(
+        self,
+        ref: Dict[str, Any],
+        *,
+        document_id: str,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """仅准备并上传图片，不调用 OCR/VLM。"""
+
+        if ref.get("unresolved_visual"):
+            raise DocxImageError(
+                "DOCX 延迟识别不支持未解析图形: "
+                f"part={ref.get('part_name')}"
+            )
+
+        if not self.should_process(ref):
+            return {}, {}
+
+        prepared = prepare_docx_image(ref)
+        source_ref = str(ref.get("part_name") or "")
+        upload_meta = self._upload_asset(
+            ref,
+            data=prepared.data,
+            mime_type=prepared.mime_type,
+            filename=prepared.filename,
+            document_id=document_id,
+        )
+
+        vector_meta: Dict[str, Any] = {}
+        if prepared.converted:
+            vector_meta = {
+                "docx_image_vector_converted": True,
+                "docx_image_vector_source_suffix": prepared.source_suffix,
+                "docx_image_vector_converter": prepared.converter,
+                "docx_image_original_part": ref.get("part_name"),
+                "docx_image_original_content_type": ref.get("content_type"),
+            }
+        upload_meta.update({
+            "docx_image_effective_content_type": prepared.mime_type,
+            "docx_image_effective_filename": prepared.filename,
+            "docx_image_source_ref": source_ref,
+            **vector_meta,
+        })
+        return upload_meta, vector_meta
 
     def _rollback_uploaded_asset(
         self,
@@ -509,27 +723,3 @@ class DocxImageProcessor:
         cx = int(extents[0].get("cx") or 0)
         cy = int(extents[0].get("cy") or 0)
         return round(cx / EMU_PER_PIXEL), round(cy / EMU_PER_PIXEL)
-
-    @staticmethod
-    def _has_unresolved_visual(paragraph) -> bool:
-        """判断段落是否存在无法提取位图的图形对象。
-
-        ``w:object``（OLE 内嵌对象）不走这里：它的预览图由
-        DocxEmbeddedObjectProcessor 处理，解析失败时再决定
-        回退预览图 OCR+VLM 还是 PDF 兜底。
-        """
-        if DocxImageProcessor._paragraph_contains_ole_object(paragraph):
-            return False
-
-        drawings = paragraph._p.xpath(".//w:drawing")
-        picts = paragraph._p.xpath(".//w:pict")
-        return bool(drawings or picts)
-
-    @staticmethod
-    def _paragraph_contains_ole_object(paragraph) -> bool:
-        """段落是否包含由内嵌对象处理器接管的 ``w:object``。"""
-        try:
-            objects = paragraph._p.xpath(".//w:object")
-        except AttributeError:
-            return False
-        return bool(objects)

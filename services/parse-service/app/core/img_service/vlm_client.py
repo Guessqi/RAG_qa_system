@@ -7,8 +7,10 @@ import re
 from typing import Any, Dict, List, Optional
 
 import requests
+from app.core.heartbeat import begin_external_wait, end_external_wait
 from app.core.utils import config
 from app.core.img_service import retry
+from app.core.img_service.image_call_gate import serialize_image_call
 from functools import partial
 from PIL import Image
 
@@ -360,24 +362,39 @@ def describe_image(image_path: str, prompt: Optional[str] = None) -> Dict[str, A
         logger.error("VLM 调用异常: %s", ex)
         return None
 
+@serialize_image_call("vlm")
 def _post_vlm_chat(
     url: str,
     payload: Dict[str, Any],
 ) -> requests.Response:
     """单次 VLM /api/chat 请求。重试由 retry.call_with_retry 负责。"""
-    resp = requests.post(
-        url,
-        json=payload,
-        timeout=config.VLM_TIMEOUT,
+    begin_external_wait(
+        "vlm_http",
+        min(
+            float(config.HEARTBEAT_LEASE_MAX_SECONDS),
+            float(config.VLM_TIMEOUT + 10),
+        ),
+        reason="vlm_chat",
     )
-    if resp.status_code != 200:
-        logger.error(
-            "VLM 返回非 200: %s, body=%s",
-            resp.status_code,
-            resp.text[:200],
+    try:
+        resp = requests.post(
+            url,
+            json=payload,
+            timeout=config.VLM_TIMEOUT,
         )
-        resp.raise_for_status()
-    return resp
+        if resp.status_code != 200:
+            logger.error(
+                "VLM 返回非 200: %s, body=%s",
+                resp.status_code,
+                resp.text[:200],
+            )
+            resp.raise_for_status()
+        result = resp
+    except Exception as ex:
+        end_external_wait("vlm_http", success=False, error=str(ex))
+        raise
+    end_external_wait("vlm_http", success=True)
+    return result
 
 def recognize(
     image_path: str,

@@ -58,6 +58,8 @@ __all__ = [
     "HEADER_FOOTER_BOTTOM_RATIO",
     "HEADER_FOOTER_TABLE_MAX_ROWS",
     "HEADER_FOOTER_TABLE_CELL_MAX_CHARS",
+    "HEADER_FOOTER_TABLE_REQUIRE_REPEAT",
+    "HEADER_FOOTER_TABLE_REQUIRE_TOP",
     "HEADER_FOOTER_TOP_RATIO",
     "HEADER_FOOTER_MASK_DIGITS",
     "PDF_TEXT_PAGE_FIGURE_ENABLED",
@@ -197,9 +199,8 @@ PDF_FIGURE_VLM_PROMPT: str = os.getenv('PDF_FIGURE_VLM_PROMPT', '')
 
 
 # ============ 优化：削减调用量 ============
-# OCR 是独立 HTTP 服务，多页并发安全；VLM 不在此列（单个 Ollama 实例，
-# 并发会叠加 KV cache，实测可用内存仅约 9.0 GiB，会 OOM）
-OCR_PAGE_WORKERS: int = _get_int('OCR_PAGE_WORKERS', 4)
+# 历史配置，仅为兼容旧环境变量保留。页级 OCR/VLM 已在代码层强制逐页执行。
+OCR_PAGE_WORKERS: int = _get_int('OCR_PAGE_WORKERS', 1)
 
 
 # 页级 VLM 的"文字量闸门"：整页 OCR 文字达到该字符数就跳过页级 VLM。
@@ -374,6 +375,25 @@ HEADER_FOOTER_TABLE_MAX_ROWS: int = _get_int("HEADER_FOOTER_TABLE_MAX_ROWS", 4)
 
 # 页眉表格：单 cell 最大字符数（超过说明混入正文，不当作页眉）
 HEADER_FOOTER_TABLE_CELL_MAX_CHARS: int = _get_int("HEADER_FOOTER_TABLE_CELL_MAX_CHARS", 20)
+
+
+# 页眉表格是否必须"跨页重复"才判定。
+# true（默认）：同一张表在 >= HEADER_FOOTER_MIN_REPEAT_PAGES 页出现才算页眉，
+#              避免把正文里的 4 行以内小表格误删。
+# false：退回旧行为，只看行数与 cell 长度。
+HEADER_FOOTER_TABLE_REQUIRE_REPEAT: bool = _get_bool(
+    "HEADER_FOOTER_TABLE_REQUIRE_REPEAT",
+    True,
+)
+
+
+# 页眉表格是否必须落在页面顶部区域（bbox 底边 <= 页高 * HEADER_FOOTER_TOP_RATIO）。
+# true（默认）：与文字页眉口径一致。
+# false：不校验位置。
+HEADER_FOOTER_TABLE_REQUIRE_TOP: bool = _get_bool(
+    "HEADER_FOOTER_TABLE_REQUIRE_TOP",
+    True,
+)
 
 
 # 页面顶部区域比例：bbox 底边 <= 页高 * 该值 视为顶部（页眉）。
