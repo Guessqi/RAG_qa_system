@@ -225,25 +225,7 @@ curl.exe -X POST http://127.0.0.1:10000/v1/ingest `
 ```
 
 ---
-
-## 5. 与现有单体的关系
-
-| 原单体位置 | 新归属 |
-|---|---|
-| `unstructured_parser/`（整服务） | `services/parse-service/`（逐字复制） |
-| `reemoon-ai-sys/app/ai/ingest/file_parser.py::_parse_by_external_api` | 编排器的 `HTTPTransport` 解析阶段 |
-| `reemoon-ai-sys/app/ai/ingest/text_cleaner.py` | `services/filter-service` |
-| `reemoon-ai-sys/app/constants/ingest_metadata.py` | `services/filter-service` |
-| `reemoon-ai-sys/app/ai/ingest/ingest_file.py::_build_text_code_nodes / _build_table_nodes / _process_single_collection` | `services/chunk-service` |
-| `reemoon-ai-sys/app/ai/ingest/chunk_identity.py` | `services/chunk-service` |
-| `reemoon-ai-sys/app/ai/ingest/table_splitter.py` | `services/chunk-service` |
-| `reemoon-ai-sys/app/ai/ingest/ingest_file.py::get_embedding_model / _document_to_dict` | `services/embed-service` |
-| `reemoon-ai-sys/app/services/document_service.py::ingest_from_local_file`（编排） | `services/orchestrator/app/pipeline.py` |
-| Milvus 写入 / MySQL 落库 / 孤儿清理 / 补偿回滚 | **不在本次范围**（编排器只产出待写入载荷） |
-
----
-
-## 6. 当前状态
+## 5. 当前状态
 
 | 模块 | 状态 | 验证 |
 |---|---|---|
@@ -323,9 +305,9 @@ ChunkError: [ingest] 解析侧全局序号重复，拒绝写入 Milvus/MySQL: du
 
 ---
 
-## 7. 已知差距与边界
+## 6. 已知差距与边界
 
-### 7.1 本次范围外（按你的选择，不是缺陷）
+### 6.1 本次范围外（按你的选择，不是缺陷）
 
 - **写库侧未实现**：向量化只产出 `payloads`（可直接写入 Milvus 的行载荷），
   Milvus upsert/flush、MySQL `document_chunks` 写入、孤儿清理、快照回滚都留在调用方。
@@ -333,7 +315,7 @@ ChunkError: [ingest] 解析侧全局序号重复，拒绝写入 Milvus/MySQL: du
   （原 `document_service.resolve_document_levels`）目前只作为 `level` 参数透传，
   未在服务内实现为共享能力。
 
-### 7.2 环境限制（已验证的替代方案）
+### 6.2 环境限制（已验证的替代方案）
 
 | 项 | 限制 | 现状 |
 |---|---|---|
@@ -341,7 +323,7 @@ ChunkError: [ingest] 解析侧全局序号重复，拒绝写入 Milvus/MySQL: du
 | **真实 Ollama / Milvus / Redis** 不可达 | 内网服务 | embed 用 `DeterministicStubBackend`（离线桩，**禁止生产**）；MQ 用 `InMemoryBroker`；`RedisStreamBroker` 只做过静态审查 |
 | **真实解析服务** | 需 Python ≥3.14 + `unstructured` 全家桶 + 远程 OCR/VLM | 对拍用**逐字段同构**的解析桩 |
 
-### 7.3 需要部署时注意的
+### 6.3 需要部署时注意的
 
 - **`llama-index-core` 是 chunk-service 的生产必需依赖**。没有它就走降级 splitter，
   而降级实现的 token 近似会**低估**真 token 数（实测 真 560 vs 近似 480），
@@ -358,7 +340,7 @@ ChunkError: [ingest] 解析侧全局序号重复，拒绝写入 Milvus/MySQL: du
 - **`INTERNAL_IMAGE_UPLOAD_TOKEN` 在解析服务源码里有硬编码默认值**
   （`app/core/utils/config.py:85-88`，服务零改动故未修）—— 上线前应改为环境变量注入并轮换。
 
-### 7.4 长文档会不会被截断？—— 已实测
+### 6.4 长文档会不会被截断？—— 已实测
 
 **会，而且只对 ASCII 密集的文本。** 链路上有两个单位不一致的上限：
 `SentenceSplitter(chunk_size=512)` 是 **token**，`TextTruncator` 的 1200 是 **字符**
@@ -383,7 +365,7 @@ ChunkError: [ingest] 解析侧全局序号重复，拒绝写入 Milvus/MySQL: du
 一键复现：`powershell -ExecutionPolicy Bypass -File scripts\run_stress.ps1`
 详细数据见 [`docs/04-验证记录.md`](docs/04-验证记录.md) 第 6.10 节。
 
-### 7.4b 极端规模（10 MB 级）：拐点在哪？—— 已实测
+### 6.4b 极端规模（10 MB 级）：拐点在哪？—— 已实测
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\run_stress.ps1 -ScaleMb 10
@@ -419,7 +401,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run_stress.ps1 -ScaleMb 10
 
 **④ 10 MB 级没有崩溃/超时/OOM**（失败点 0）。
 
-### 7.5 继承自原实现的已知风险（未修改行为）
+### 6.5 继承自原实现的已知风险（未修改行为）
 
 1. **中文 513~600 字的块会让整篇文档入库失败**（见上一节）；三种可选修法在
    [`docs/04-验证记录.md`](docs/04-验证记录.md) 第 7.5 节。
@@ -434,7 +416,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run_stress.ps1 -ScaleMb 10
 [`docs/04-验证记录.md`](docs/04-验证记录.md) 与
 [`docs/03-迁移与差异说明.md`](docs/03-迁移与差异说明.md) 第 3 节。
 
-### 7.6 ★ 统一切片口径：所有格式只切一次
+### 6.6 ★ 统一切片口径：所有格式只切一次
 
 **所有格式的第一次切片统一由解析侧的 chunking 完成，下游不再二次切片。**
 
@@ -466,7 +448,7 @@ scripts\run_fidelity.ps1 -NoUnify     # 旧口径，重现 5 个拒收 + 截断
 且对所有格式都做两次切片 —— 统一后切片语义收敛为**唯一一次、由解析侧的语义切片器完成**。
 详见 [`docs/03-迁移与差异说明.md`](docs/03-迁移与差异说明.md) 第 4.11 节。
 
-### 7.7 ⚠️ 源仓库是活的：快照会随时间漂移
+### 6.7 ⚠️ 源仓库是活的：快照会随时间漂移
 
 `services/parse-service/` 是 **12:16 那一刻**对 `unstructured_parser` 的逐字复制
 （当时验证过 92 个文件 SHA-256 全一致）。但源仓库在本次会话期间**又被人改了**
@@ -487,7 +469,7 @@ scripts\run_fidelity.ps1 -NoUnify     # 旧口径，重现 5 个拒收 + 截断
 **②钉住基准**（把对照基准固定在当前快照上，漂移只告警）。详见
 [`services/parse-service/PROVENANCE.md`](services/parse-service/PROVENANCE.md)。
 
-### 7.8 ★ 已做的优化（按官方文档校准 + 实测驱动）
+### 6.8 ★ 已做的优化（按官方文档校准 + 实测驱动）
 
 | # | 优化 | 依据 | 效果（实测） |
 |---|---|---|---|
@@ -516,7 +498,7 @@ $env:NUMBA_DISABLE_JIT='1'      # 绕过 numba 在 PYTHONPATH 场景下的 cache
     scripts\measure_parser_chunking_params.py
 ```
 
-### 7.9 一个被实测否定的优化（诚实记录）
+### 6.9 一个被实测否定的优化（诚实记录）
 
 按 unstructured 官方文档，`new_after_n_chars`（软上限）应 **<** `max_characters`（硬上限），
 而我们配的是反的（900 > 600，被 `from_config` 静默夹成 600）。直觉上该改，但**实测不支持**：
@@ -534,7 +516,7 @@ $env:NUMBA_DISABLE_JIT='1'      # 绕过 numba 在 PYTHONPATH 场景下的 cache
 
 ---
 
-## 8. 可视化控制台（console-service + console-ui）
+## 7. 可视化控制台（console-service + console-ui）
 
 链路之外的两个组件，用来**看得见、改得动**：
 
@@ -638,7 +620,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run_console_e2e.ps1
 
 ---
 
-## 9. 可插拔存储服务（services/storage-service，端口 10020）
+## 8. 可插拔存储服务（services/storage-service，端口 10020）
 
 **一个通用对象存储服务**：既替代主服务的图片上传 / 回滚删除接口，也承担控制台的文档
 上传与读回。让存储后端变成配置项（`STORAGE_BACKEND = local | minio | oss`），
