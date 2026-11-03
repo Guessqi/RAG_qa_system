@@ -234,7 +234,8 @@ const local: App.I18n.Schema = {
     ingest_upload: 'Upload',
     ingest_filter: 'Filter Fields',
     ingest_chunking: 'Chunking Tokens',
-    ingest_endpoints: 'Endpoints',
+    ingest_endpoints: 'Components',
+    ingest_models: 'Models',
     ingest_dictionary: 'Data Dictionary',
     ingest_switches: 'Switches',
     ingest_settings: 'Setting'

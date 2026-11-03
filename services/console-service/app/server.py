@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import components as components_mod
+from . import models as models_mod
 from . import services as services_mod
 from .config_catalog import build_catalog
 from .config_store import (
@@ -58,6 +59,7 @@ _MIME = {
 _DOC_RE = re.compile(r"^/documents/(?P<doc_id>[^/]+)$")
 _DOC_RUN_RE = re.compile(r"^/documents/(?P<doc_id>[^/]+)/run$")
 _COMPONENT_RE = re.compile(r"^/components/(?P<key>[^/]+)$")
+_MODEL_RE = re.compile(r"^/models/(?P<key>embedding|vlm|ocr)(?P<test>/test)?$")
 _COMPONENT_TEST_RE = re.compile(r"^/components/(?P<key>[^/]+)/test$")
 _SERVICE_ACTION_RE = re.compile(r"^/services/(?P<name>[^/]+)/(?P<action>start|stop|restart)$")
 _SERVICE_LOG_RE = re.compile(r"^/services/(?P<name>[^/]+)/log$")
@@ -206,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             handler = self._resolve(method, path)
             if handler is None:
                 if method == "GET" and not path.startswith(
-                    ("/health", "/config", "/components", "/documents", "/services", "/upload")
+                    ("/health", "/config", "/components", "/models", "/documents", "/services", "/upload")
                 ):
                     self._serve_static(parsed.path)
                     return
@@ -235,6 +237,7 @@ class Handler(BaseHTTPRequestHandler):
             ("GET", "/config/metadata-fields"): self._h_metadata_fields,
             ("GET", "/dictionary"): self._h_dictionary,
             ("GET", "/components"): self._h_components,
+            ("GET", "/models"): self._h_models,
             ("POST", "/components/test-all"): self._h_test_all,
             ("POST", "/upload"): self._h_upload,
             ("GET", "/documents"): self._h_documents,
@@ -242,6 +245,8 @@ class Handler(BaseHTTPRequestHandler):
         }
         if (method, path) in table:
             return table[(method, path)]
+        if method == "POST" and _MODEL_RE.match(path):
+            return self._h_model
         if method == "GET" and _DOC_RE.match(path):
             return self._h_document
         if method == "POST" and _DOC_RUN_RE.match(path):
@@ -361,6 +366,26 @@ class Handler(BaseHTTPRequestHandler):
     # ----------------------------------------------------------------- #
     def _h_components(self, _path: str, _query: dict[str, Any]) -> None:
         self._ok(components=components_mod.list_components())
+
+    def _h_models(self, _path: str, _query: dict[str, Any]) -> None:
+        self._ok(models=models_mod.list_models())
+
+    def _h_model(self, path: str, _query: dict[str, Any]) -> None:
+        match = _MODEL_RE.match(path)
+        payload = self._read_json()
+        values = payload.get('values', {})
+        if not isinstance(values, dict):
+            raise ApiError('bad_request', 'values 必须是对象')
+        try:
+            role = match.group('key')
+            if match.group('test'):
+                self._ok(result=models_mod.test_model(role, values))
+            else:
+                self._ok(model=models_mod.save_model(role, values),
+                         restart_required=['embed', 'orchestrator'] if role == 'embedding' else ['parse'])
+        except (ValueError, TypeError):
+            # 校验错误不回显密钥，也不向统一异常处理器传递请求体。
+            raise ApiError('invalid_model', '模型配置无效：请检查模式、协议、HTTP(S)地址、模型名、密钥和超时；向量维度须为 1024') from None
 
     def _h_component_set(self, path: str, _query: dict[str, Any]) -> None:
         match = _COMPONENT_RE.match(path)

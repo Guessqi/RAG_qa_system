@@ -111,6 +111,15 @@ export const generatedRoutes: GeneratedRoute[] = [
         }
       },
       {
+        name: 'ingest_models',
+        path: '/ingest/models',
+        component: 'view.ingest_models',
+        meta: {
+          title: 'ingest_models',
+          i18nKey: 'route.ingest_models'
+        }
+      },
+      {
         name: 'ingest_settings',
         path: '/ingest/settings',
         component: 'view.ingest_settings',

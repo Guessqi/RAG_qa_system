@@ -15,7 +15,7 @@ import os
 from collections.abc import Mapping
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 # --------------------------------------------------------------------------- #
 # 常量（与来源逐一对齐，不做本地重定义语义）
@@ -35,7 +35,7 @@ MILVUS_BATCH_SIZE = 100
 DEFAULT_OLLAMA_URI = "http://127.0.0.1:11434"
 """兜底地址；生产必须由环境变量显式覆盖为内网 Ollama 地址。"""
 
-BackendName = Literal["ollama", "stub", "null"]
+BackendName = Literal["ollama", "openai", "stub", "null"]
 
 _CHUNK_INDEX_MODES = ("parser_element_id", "legacy")
 
@@ -107,7 +107,7 @@ class EmbedSettings(BaseModel):
 
     backend: BackendName = Field(
         default="ollama",
-        description="ollama=生产实现（httpx 直连）；stub=离线确定性伪向量，禁止生产；null=显式拒绝计算",
+        description="ollama=本地 Ollama；openai=兼容 API；stub=离线伪向量；null=拒绝计算",
     )
     default_model: str = Field(
         default=DEFAULT_EMBED_MODEL,
@@ -117,6 +117,8 @@ class EmbedSettings(BaseModel):
         default=DEFAULT_OLLAMA_URI,
         description="Ollama base_url，final endpoint = {ollama_uri}/api/embed",
     )
+    api_url: str = Field(default="", description="OpenAI 兼容 API 基址（含 /v1 或供应商前缀）")
+    api_key: SecretStr = Field(default=SecretStr(""), description="API Key；本地兼容服务可留空")
     dim: int = Field(default=DENSE_DIM, description="dense 向量维度；只允许 1024")
     batch_size: int = Field(
         default=DEFAULT_EMBED_BATCH_SIZE,
@@ -217,6 +219,8 @@ class EmbedSettings(BaseModel):
         return cls(
             backend=_env_str(source, "INGEST_EMBED_BACKEND", default="ollama"),
             default_model=_env_str(source, "INGEST_EMBED_MODEL", default=DEFAULT_EMBED_MODEL),
+            api_url=_env_str(source, "INGEST_EMBED_API_URL", default=""),
+            api_key=_env_str(source, "INGEST_EMBED_API_KEY", default=""),
             ollama_uri=_env_str(
                 source,
                 "INGEST_OLLAMA_URI",

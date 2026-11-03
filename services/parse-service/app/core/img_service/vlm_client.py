@@ -262,6 +262,20 @@ def describe_image(image_path: str, prompt: Optional[str] = None) -> Dict[str, A
 
         # 用 rstrip('/') 容错环境变量里误加的尾斜杠（曾出现 /ocr_structure/ 返回 404 的同类问题）
         url = config.VLM_API_URL.rstrip('/') + '/api/chat'
+        if config.VLM_PROVIDER == 'openai':
+            url = config.VLM_API_URL.rstrip('/') + '/chat/completions'
+            with Image.open(io.BytesIO(file_bytes)) as image:
+                mime = Image.MIME.get(image.format, 'image/jpeg')
+            payload = {
+                'model': config.VLM_MODEL,
+                'messages': [{'role': 'user', 'content': [
+                    {'type': 'text', 'text': prompt or config.VLM_PROMPT or DEFAULT_PROMPT},
+                    {'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,{image_b64}'}},
+                ]}],
+                'stream': False,
+                'temperature': config.VLM_TEMPERATURE,
+                'max_tokens': config.VLM_MAX_TOKENS,
+            }
 
         logger.info(
             "调用 VLM: %s, 模型: %s, 文件: %s, 大小: %s",
@@ -279,22 +293,25 @@ def describe_image(image_path: str, prompt: Optional[str] = None) -> Dict[str, A
         try:
             body = response.json()
         except ValueError as ex:
-            logger.error("VLM 返回非 JSON: %s", response.text[:200])
+            logger.error("VLM 返回非 JSON")
             if config.VLM_FAIL_FAST:
                 raise VlmClientError(
-                    f"VLM 返回非 JSON: file={image_path}, body={response.text[:200]}"
+                    f"VLM 返回非 JSON: file={image_path}"
                 ) from ex
             return None
 
         if body.get('error'):
-            logger.error("VLM 处理失败: %s", body.get('error'))
+            logger.error("VLM 处理失败：服务返回 error 字段")
             if config.VLM_FAIL_FAST:
                 raise VlmClientError(
-                    f"VLM 处理失败: file={image_path}, error={body.get('error')}"
+                    f"VLM 处理失败: file={image_path}，请检查模型、权限和密钥"
                 )
             return None
 
         content = ((body.get('message') or {}).get('content') or '').strip()
+        if config.VLM_PROVIDER == 'openai':
+            choices = body.get('choices') or []
+            content = str(((choices[0].get('message') or {}).get('content') if choices else '') or '').strip()
         if not content:
             logger.warning("VLM 返回空内容: %s", image_path)
             if config.VLM_FAIL_FAST:
@@ -380,14 +397,18 @@ def _post_vlm_chat(
         resp = requests.post(
             url,
             json=payload,
+            headers=({'Authorization': 'Bearer ' + config.VLM_API_KEY}
+                     if config.VLM_PROVIDER == 'openai' and config.VLM_API_KEY else {}),
+            allow_redirects=False,
             timeout=config.VLM_TIMEOUT,
         )
         if resp.status_code != 200:
             logger.error(
-                "VLM 返回非 200: %s, body=%s",
+                "VLM 返回非 200: %s",
                 resp.status_code,
-                resp.text[:200],
             )
+            if 300 <= resp.status_code < 400:
+                raise VlmClientError('VLM 地址发生重定向，请填写最终 API 基址')
             resp.raise_for_status()
         result = resp
     except Exception as ex:

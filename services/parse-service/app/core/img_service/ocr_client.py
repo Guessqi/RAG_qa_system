@@ -929,34 +929,48 @@ def _post_ocr_request(files: Dict[str, Any]) -> Dict[str, Any]:
         reason="ocr_structure",
     )
     try:
+        if config.OCR_PROVIDER != 'pp_structure':
+            raise OcrResponseError('OCR 服务协议不受支持')
+        headers = {}
+        if config.OCR_API_KEY:
+            if config.OCR_API_KEY_HEADER not in {'Authorization', 'X-API-Key', 'api-key'}:
+                raise OcrResponseError('OCR 鉴权请求头不受支持')
+            headers[config.OCR_API_KEY_HEADER] = (
+                'Bearer ' + config.OCR_API_KEY if config.OCR_API_KEY_HEADER == 'Authorization' else config.OCR_API_KEY
+            )
         response = requests.post(
             config.OCR_API_URL,
             files=files,
+            headers=headers,
+            allow_redirects=False,
             timeout=config.OCR_TIMEOUT,
         )
         if response.status_code != 200:
             logger.error(
-                "OCR 返回非 200: %s, body=%s",
+                "OCR 返回非 200: %s",
                 response.status_code,
-                response.text[:200],
             )
+            if 300 <= response.status_code < 400:
+                raise OcrResponseError('OCR 地址发生重定向，请填写最终接口地址')
             response.raise_for_status()
 
         try:
             payload = response.json()
         except ValueError as ex:
-            logger.error("OCR 返回非 JSON: %s", response.text[:200])
+            logger.error("OCR 返回非 JSON")
             raise OcrResponseError(
-                f"OCR 返回非 JSON: {response.text[:200]}"
+                "OCR 返回非 JSON，请核对结构化 OCR 接口地址"
             ) from ex
 
-        if not payload.get('success'):
-            logger.error("OCR 处理失败: %s", payload.get('error'))
+        if not isinstance(payload, dict) or not payload.get('success'):
+            logger.error("OCR 处理失败")
             raise OcrResponseError(
-                f"OCR 处理失败: {payload.get('error')}"
+                "OCR 处理失败，请核对服务协议、鉴权和请求参数"
             )
 
         result = payload.get('result') or {}
+        if not isinstance(result, dict):
+            raise OcrResponseError('OCR 结构化结果必须是对象')
     except Exception as ex:
         end_external_wait("ocr_http", success=False, error=str(ex))
         raise

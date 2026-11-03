@@ -7,6 +7,9 @@ from app.core.utils.env import _get_bool, _get_float, _get_int
 __all__ = [
     "OCR_ENABLED",
     "OCR_API_URL",
+    "OCR_PROVIDER",
+    "OCR_API_KEY",
+    "OCR_API_KEY_HEADER",
     "OCR_TIMEOUT",
     "OCR_MIN_MATCH_CHARS",
     "OCR_MATCH_IGNORE_PUNCT",
@@ -39,6 +42,9 @@ OCR_ENABLED: bool = _get_bool('OCR_ENABLED', True)
 
 
 OCR_API_URL: str = os.getenv('OCR_API_URL', 'http://10.1.85.122:8001/ocr_structure')
+OCR_PROVIDER: str = os.getenv('OCR_PROVIDER', 'pp_structure')
+OCR_API_KEY: str = os.getenv('OCR_API_KEY', '')
+OCR_API_KEY_HEADER: str = os.getenv('OCR_API_KEY_HEADER', 'Authorization')
 
 
 # 表格与公式识别较慢，超时给足；实测单张小图约 4 秒

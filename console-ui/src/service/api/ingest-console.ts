@@ -764,3 +764,35 @@ export interface DictionaryResponse extends ConsoleEnvelope {
 export function fetchDictionary() {
   return consoleRequest<DictionaryResponse>({ url: '/dictionary' });
 }
+
+export interface ModelConnection {
+  key: 'embedding' | 'vlm' | 'ocr';
+  title: string;
+  mode: 'local' | 'api_key';
+  protocol: 'ollama' | 'openai' | 'pp_structure';
+  api_key_header?: 'Authorization' | 'X-API-Key' | 'api-key';
+  base_url: string;
+  model: string;
+  timeout_s: number;
+  dim: number;
+  api_key_configured: boolean;
+}
+
+export type ModelDraft = ModelConnection & { api_key: string; clear_api_key: boolean };
+
+export function fetchModelConnections() {
+  return consoleRequest<ConsoleEnvelope & { models: ModelConnection[] }>({ url: '/models' });
+}
+
+export function saveModelConnection(key: string, values: Record<string, unknown>) {
+  return consoleRequest<ConsoleEnvelope & { model: ModelConnection; restart_required: string[] }>({
+    url: `/models/${key}`, method: 'post', data: { values }
+  });
+}
+
+export function testModelConnection(key: string, values: Record<string, unknown>) {
+  return consoleRequest<ConsoleEnvelope & { result: ComponentTestResult }>({
+    url: `/models/${key}/test`, method: 'post', data: { values },
+    timeout: key === 'ocr' ? (Math.min(1800, Math.max(1, Number(values.timeout_s) || 120)) + 10) * 1000 : 120_000
+  });
+}

@@ -241,6 +241,60 @@ def _normalize_base_url(base_url: str) -> str:
     return normalized
 
 
+class OpenAIHttpBackend(OllamaHttpBackend):
+    """OpenAI 兼容 embeddings；本地 vLLM 等可不带 Key，云端携带 Bearer。"""
+    name = 'openai'
+
+    def __init__(self, *, api_key: str = '', **kwargs):
+        # Ollama 的 URL 归一化不能用于供应商路径。
+        base_url = str(kwargs.pop('base_url')).strip().rstrip('/')
+        if not base_url.startswith(('http://', 'https://')):
+            raise ValueError('INGEST_EMBED_API_URL 必须是 HTTP(S) 基址')
+        if base_url.endswith('/embeddings'):
+            base_url = base_url[:-len('/embeddings')]
+        super().__init__(base_url=base_url, **kwargs)
+        self.base_url = base_url
+        self._api_key = api_key
+
+    @property
+    def endpoint(self) -> str:
+        return self.base_url + '/embeddings'
+
+    def embed(self, texts: Sequence[str], *, model: str | None = None) -> list[list[float]]:
+        if not texts:
+            return []
+        chosen = model or self.model
+        headers = {'Authorization': 'Bearer ' + self._api_key} if self._api_key else {}
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = self._get_client().post(self.endpoint, headers=headers,
+                    json={'model': chosen, 'input': list(texts), 'encoding_format': 'float'})
+                response.raise_for_status()
+                rows = response.json().get('data')
+                if not isinstance(rows, list) or len(rows) != len(texts):
+                    raise ValueError('vector count mismatch')
+                indexes = [row.get('index') for row in rows]
+                if any(type(index) is not int for index in indexes) or sorted(indexes) != list(range(len(texts))):
+                    raise ValueError('vector indexes invalid')
+                vectors = [[float(x) for x in row['embedding']] for row in sorted(rows, key=lambda row: row['index'])]
+                if any(len(v) != self.dim or any(not math.isfinite(x) for x in v) for v in vectors):
+                    raise ValueError('vector dimension or values invalid')
+                self.stats.record(len(texts), chosen)
+                return vectors
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if (status < 500 and status != 429) or attempt >= self.max_retries:
+                    raise EmbeddingBackendError(f'模型 API 返回 HTTP {status}；检查权限、模型和密钥') from None
+            except httpx.HTTPError:
+                if attempt >= self.max_retries:
+                    raise EmbeddingBackendError('模型 API 连接失败或超时') from None
+            except (ValueError, TypeError, KeyError, AttributeError):
+                raise EmbeddingBackendError('模型 API 向量响应无效：请核对条数、索引和 1024 维要求') from None
+            if self.retry_backoff_s:
+                time.sleep(self.retry_backoff_s * (2 ** attempt))
+        raise EmbeddingBackendError('模型 API 调用失败')
+
+
 def _extract_embeddings(data: Any, *, endpoint: str) -> list[list[float]]:
     """从 Ollama ``/api/embed`` 响应中取 ``embeddings`` 字段。"""
     if not isinstance(data, dict):
@@ -392,6 +446,13 @@ def build_backend(settings: Any) -> EmbeddingBackend:
         return DeterministicStubBackend(model=model, dim=dim)
     if name == "null":
         return NullBackend(model=model, dim=dim)
+    if name == 'openai':
+        key = getattr(settings, 'api_key', '')
+        return OpenAIHttpBackend(model=model, dim=dim,
+            base_url=getattr(settings, 'api_url', ''),
+            api_key=key.get_secret_value() if hasattr(key, 'get_secret_value') else str(key),
+            timeout_s=settings.timeout_s, max_retries=settings.max_retries,
+            retry_backoff_s=settings.retry_backoff_s)
     if name == "ollama":
         return OllamaHttpBackend(
             model=model,
@@ -401,4 +462,4 @@ def build_backend(settings: Any) -> EmbeddingBackend:
             max_retries=int(getattr(settings, "max_retries", 0)),
             retry_backoff_s=float(getattr(settings, "retry_backoff_s", 0.5)),
         )
-    raise ValueError(f"未知 INGEST_EMBED_BACKEND={name!r}，可选：ollama | stub | null")
+    raise ValueError(f"未知 INGEST_EMBED_BACKEND={name!r}，可选：ollama | openai | stub | null")

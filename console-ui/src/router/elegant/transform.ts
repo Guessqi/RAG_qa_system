@@ -173,6 +173,7 @@ const routeMap: RouteMap = {
   "ingest_dictionary": "/ingest/dictionary",
   "ingest_endpoints": "/ingest/endpoints",
   "ingest_filter": "/ingest/filter",
+  "ingest_models": "/ingest/models",
   "ingest_settings": "/ingest/settings",
   "ingest_switches": "/ingest/switches",
   "ingest_upload": "/ingest/upload",

@@ -7,6 +7,8 @@ from app.core.utils.env import _get_bool, _get_float, _get_int
 __all__ = [
     "VLM_ENABLED",
     "VLM_API_URL",
+    "VLM_PROVIDER",
+    "VLM_API_KEY",
     "VLM_MODEL",
     "VLM_TIMEOUT",
     "VLM_NUM_CTX",
@@ -32,6 +34,8 @@ VLM_ENABLED: bool = _get_bool('VLM_ENABLED', True)
 
 
 VLM_API_URL: str = os.getenv('VLM_API_URL', 'http://10.1.85.122:11434')
+VLM_PROVIDER: str = os.getenv('VLM_PROVIDER', 'ollama').strip().lower()
+VLM_API_KEY: str = os.getenv('VLM_API_KEY', '')
 
 
 VLM_MODEL: str = os.getenv('VLM_MODEL', 'qwen3-vl:2b')

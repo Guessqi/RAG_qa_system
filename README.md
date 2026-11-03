@@ -1,5 +1,43 @@
 # reemoon 摄入链路微服务化
 
+模型接入：前端“模型设置”独立管理 OCR、嵌入模型和视觉模型，支持本地服务地址或
+API Key（OpenAI 兼容）两种方式；详见 [模型接入说明](docs/05-模型接入.md)。
+
+前端控制台采用免登录模式：访问根地址进入 `/ingest/upload`，旧 `/login` 链接也会
+重定向到上传页。菜单从本地路由生成，不请求模板的登录、用户信息或权限路由接口。
+
+## 统一启动后端（Windows PowerShell）
+
+在 `E:\cdxcode\unstructured_parse` 执行：
+
+```powershell
+# 首次准备共享环境（Python >=3.11）
+uv sync --all-packages --extra http
+# 解析服务独立环境（其 pyproject 要求 Python >=3.14.4）
+Push-Location services\parse-service
+uv sync
+Pop-Location
+
+# 查看计划：不创建进程、不安装依赖、不创建日志
+python run.py --dry-run
+# 启动全部七个后端服务
+python run.py
+```
+
+脚本默认使用根目录 `.venv` 和解析服务自己的 `.venv`，不使用执行脚本的
+Python 来运行业务服务；也可通过 `--python` / `--parse-python` 指定解释器。
+支持 `--services storage console` 仅启动指定服务。
+
+启动器读取根目录 `.env`（存在时），也可用 `--env-file` 指定文件；已有进程
+环境变量优先。支持简单 `KEY=value`、引号和行尾注释，不支持变量插值或多行值。
+请根据 `.env.example` 配好 OCR、VLM、Ollama 和存储令牌；这些外部组件及前端
+不会由本脚本启动。修改端口时还需同步修改调用方 URL 和控制台对应配置。
+
+启动器先检查解释器和端口，再依次启动服务并等待 TCP 监听（不代表外部模型
+或完整业务链路已就绪）。日志保存在 `.console/logs/backend/<服务名>.log`。
+按 `Ctrl+C` 统一关闭本次启动的后端；启动失败或任一进程退出也会清理其余进程。
+为避免重载子进程残留，解析服务通过 Uvicorn 启动，不启用 `reload`。
+
 把现有单体 `reemoon-ai-develop` 里的**解析 → 过滤 → 二次切片 → 向量化**四段能力
 拆成四个可独立部署的服务，再用一个编排器串起来。
 

@@ -21,6 +21,12 @@ from .ppt_config import *
 
 def validate_media_config() -> None:
     """启动阶段校验媒体链路配置及严格模式约束。"""
+    if VLM_PROVIDER not in {'ollama', 'openai'}:
+        raise RuntimeError('VLM_PROVIDER 必须是 ollama 或 openai')
+    if OCR_PROVIDER != 'pp_structure':
+        raise RuntimeError('OCR_PROVIDER 目前仅支持 pp_structure')
+    if OCR_API_KEY_HEADER not in {'Authorization', 'X-API-Key', 'api-key'}:
+        raise RuntimeError('OCR_API_KEY_HEADER 不受支持')
     if HEARTBEAT_INTERVAL_SECONDS <= 0:
         raise RuntimeError("HEARTBEAT_INTERVAL_SECONDS 必须大于 0")
     if HEARTBEAT_GRACE_SECONDS < 0:

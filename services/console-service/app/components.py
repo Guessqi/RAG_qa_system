@@ -452,37 +452,6 @@ COMPONENTS: tuple[ComponentSpec, ...] = (
         probe=_registry_probe,
     ),
     ComponentSpec(
-        key="model",
-        title="嵌入模型（Ollama）",
-        doc="向量化服务的后端。对应 INGEST_OLLAMA_URI / INGEST_EMBED_MODEL / INGEST_EMBED_DIM。",
-        fields=(
-            FieldSpec("ollama_uri", "Ollama 地址", "str", "http://127.0.0.1:11434"),
-            FieldSpec("model", "模型名", "str", "bge-m3:latest"),
-            FieldSpec("dim", "向量维度", "int", 1024, doc="契约硬校验只允许 1024"),
-        ),
-        probe=_ollama_probe,
-    ),
-    ComponentSpec(
-        key="vlm",
-        title="视觉模型（Ollama，解析侧）",
-        doc="解析服务的 VLM。对应 VLM_API_URL / VLM_MODEL。",
-        fields=(
-            FieldSpec("ollama_uri", "Ollama 地址", "str", "http://10.1.85.122:11434"),
-            FieldSpec("model", "模型名", "str", "qwen3-vl:2b"),
-        ),
-        probe=_ollama_probe,
-    ),
-    ComponentSpec(
-        key="ocr",
-        title="OCR 服务（解析侧）",
-        doc="解析服务的 OCR 端点。对应 OCR_API_URL（默认是 POST /ocr_structure，因此 GET 返回 405 也算可达）。",
-        fields=(
-            FieldSpec("api_url", "OCR 接口地址", "str", "http://10.1.85.122:8001/ocr_structure"),
-            FieldSpec("token", "鉴权令牌", "password", ""),
-        ),
-        probe=_http_service_probe,
-    ),
-    ComponentSpec(
         key="image_storage",
         title="图片存储服务（解析侧）",
         doc="解析服务把图片/裁剪图回传到主服务的内部接口。对应 IMAGE_STORAGE_API_URL / INTERNAL_IMAGE_UPLOAD_TOKEN。",

@@ -140,10 +140,16 @@ def build_values_view() -> dict[str, Any]:
     # 覆盖文件里有、但配置目录里没有的项（用户自己加的自定义配置）。
     # Setting 页要把它们列出来并可删除 —— 否则用户加了以后在界面上就"看不见"了。
     external = [
-        {"name": name, "raw": value, "value": value}
+        {"name": name, "raw": '********' if name.endswith('_API_KEY') else value,
+         "value": '********' if name.endswith('_API_KEY') else value}
         for name, value in sorted(overrides.items())
         if name not in result
     ]
+    for name, item in result.items():
+        if name.endswith('_API_KEY'):
+            for field in ('default', 'override', 'override_raw', 'effective'):
+                if item.get(field):
+                    item[field] = '********'
     return {
         "overrides_file": str(OVERRIDES_FILE),
         "overrides_count": len(overrides),
@@ -270,6 +276,8 @@ def env_for_managed_service(base_env: dict[str, str]) -> dict[str, str]:
     """给受管服务的子进程构造环境：**先给 base，再让覆盖值盖上去**。"""
     merged = dict(base_env)
     merged.update(read_overrides_raw())
+    from ingest_contracts.model_config import runtime_env
+    merged.update(runtime_env())
     return merged
 
 

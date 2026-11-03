@@ -264,12 +264,12 @@ def test_components() -> None:
     print("\n-- 3. 组件注册表与探测兜底 --")
     keys = [spec.key for spec in components_mod.COMPONENTS]
     eq(
-        "8 个组件",
+        "5 个基础组件（OCR 和模型独立管理）",
         keys,
-        ["redis", "mysql", "mq", "registry", "model", "vlm", "ocr", "image_storage"],
+        ["redis", "mysql", "mq", "registry", "image_storage"],
     )
     listing = components_mod.list_components()
-    eq("list_components 数量", len(listing), 8)
+    eq("list_components 数量", len(listing), 5)
     for item in listing:
         check(f"{item['key']} 有字段", len(item["fields"]) > 0)
         check(f"{item['key']} 有 values", isinstance(item["values"], dict))

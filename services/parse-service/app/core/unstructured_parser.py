@@ -1,54 +1,42 @@
+import html
 import logging
-from dataclasses import replace
+import re
 from dataclasses import replace
 from pathlib import Path
-import os
-import re
-import html
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
-from unstructured.partition.text import partition_text
-from unstructured.partition.image import partition_image
-from unstructured.partition.pdf import partition_pdf
-from app.core.doc_service import DocService
-from app.core.pdf_service import pdf_text_merger
+import pypdfium2 as pdfium
 from app.core.chunking import (
     ChunkOptions,
     chunk_items,
     mark_pre_chunked_chunks,
 )
+from app.core.csv_service import CsvService
+from app.core.doc_service import DocService
+from app.core.excel_service import ExcelService
 from app.core.heartbeat import advance_progress, begin_phase
-
-from app.parser.extractor_base import BaseParser 
-import tempfile
-import pypdfium2 as pdfium
-
-
-from app.core.utils import config
+from app.core.img_service import deferred, image_recognizer
 from app.core.img_service import ocr_client
 from app.core.img_service import vlm_client
-from app.core.pdf_service import pdf_figures
-from app.core.pdf_service.pdf_page_batch import PdfPageBatchProcessor    
-from app.core.pdf_service.table_structure import table_element_to_structure
-from app.core.pdf_service.pdf_text_merger import (
-    annotate_chapter_tree,
-    merge_chapter_tree,
-)
-from app.core.img_service import deferred, image_recognizer
-from typing import Any, Dict, List, Optional, Tuple
-
 from app.core.md_service import (
     MarkdownService,
     MdParseOptions,
 )
-
-from app.core.excel_service import ExcelService
+from app.core.pdf_service import pdf_figures
+from app.core.pdf_service import pdf_text_merger
+from app.core.pdf_service.pdf_page_batch import PdfPageBatchProcessor
+from app.core.pdf_service.pdf_text_merger import (
+    annotate_chapter_tree,
+    merge_chapter_tree,
+)
+from app.core.pdf_service.table_structure import table_element_to_structure
 from app.core.ppt_service import PptService
 from app.core.txt_service import TxtService
-from app.core.csv_service import CsvService
-
+from app.core.utils import config
+from app.parser.extractor_base import BaseParser
+from unstructured.partition.image import partition_image
+from unstructured.partition.pdf import partition_pdf
+from unstructured.partition.text import partition_text
 
 logger = logging.getLogger(__name__)
 
