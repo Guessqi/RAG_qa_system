@@ -1,162 +1,77 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent } from 'vue';
-import { AdminLayout, LAYOUT_SCROLL_EL_ID } from '@sa/materials';
-import type { LayoutMode } from '@sa/materials';
-import { useAppStore } from '@/store/modules/app';
+import { computed, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import IconActivity from '~icons/lucide/activity';
+import IconBell from '~icons/lucide/bell';
+import IconBook from '~icons/lucide/book-open';
+import IconBoxes from '~icons/lucide/boxes';
+import IconChevron from '~icons/lucide/chevron-right';
+import IconCpu from '~icons/lucide/cpu';
+import IconDatabase from '~icons/lucide/database';
+import IconFile from '~icons/lucide/file-text';
+import IconHome from '~icons/lucide/house';
+import IconMenu from '~icons/lucide/menu';
+import IconMoon from '~icons/lucide/moon';
+import IconPlug from '~icons/lucide/plug';
+import IconSearch from '~icons/lucide/search';
+import IconSettings from '~icons/lucide/settings-2';
+import IconSun from '~icons/lucide/sun';
+import IconUpload from '~icons/lucide/upload-cloud';
 import { useThemeStore } from '@/store/modules/theme';
-import GlobalHeader from '../modules/global-header/index.vue';
-import GlobalSider from '../modules/global-sider/index.vue';
-import GlobalTab from '../modules/global-tab/index.vue';
-import GlobalContent from '../modules/global-content/index.vue';
-import GlobalFooter from '../modules/global-footer/index.vue';
-import ThemeDrawer from '../modules/theme-drawer/index.vue';
-import { provideMixMenuContext } from '../modules/global-menu/context';
+import '@/styles/css/product-shell.css';
 
-defineOptions({
-  name: 'BaseLayout'
-});
+defineOptions({ name: 'BaseLayout' });
 
-const appStore = useAppStore();
+interface NavItem { label: string; path: string; icon: typeof IconHome; badge?: string }
+
+const route = useRoute();
+const router = useRouter();
 const themeStore = useThemeStore();
-const { secondLevelMenus, childLevelMenus, isActiveFirstLevelMenuHasChildren } = provideMixMenuContext();
-
-const GlobalMenu = defineAsyncComponent(() => import('../modules/global-menu/index.vue'));
-
-const layoutMode = computed(() => {
-  const vertical: LayoutMode = 'vertical';
-  const horizontal: LayoutMode = 'horizontal';
-  return themeStore.layout.mode.includes(vertical) ? vertical : horizontal;
-});
-
-const headerProps = computed(() => {
-  const { mode } = themeStore.layout;
-
-  const headerPropsConfig: Record<UnionKey.ThemeLayoutMode, App.Global.HeaderProps> = {
-    vertical: {
-      showLogo: false,
-      showMenu: false,
-      showMenuToggler: true
-    },
-    'vertical-mix': {
-      showLogo: false,
-      showMenu: false,
-      showMenuToggler: false
-    },
-    'vertical-hybrid-header-first': {
-      showLogo: !isActiveFirstLevelMenuHasChildren.value,
-      showMenu: true,
-      showMenuToggler: false
-    },
-    horizontal: {
-      showLogo: true,
-      showMenu: true,
-      showMenuToggler: false
-    },
-    'top-hybrid-sidebar-first': {
-      showLogo: true,
-      showMenu: true,
-      showMenuToggler: false
-    },
-    'top-hybrid-header-first': {
-      showLogo: true,
-      showMenu: true,
-      showMenuToggler: isActiveFirstLevelMenuHasChildren.value
-    }
-  };
-
-  return headerPropsConfig[mode];
-});
-
-const siderVisible = computed(() => themeStore.layout.mode !== 'horizontal');
-
-const isVerticalMix = computed(() => themeStore.layout.mode === 'vertical-mix');
-
-const isVerticalHybridHeaderFirst = computed(() => themeStore.layout.mode === 'vertical-hybrid-header-first');
-
-const isTopHybridSidebarFirst = computed(() => themeStore.layout.mode === 'top-hybrid-sidebar-first');
-
-const isTopHybridHeaderFirst = computed(() => themeStore.layout.mode === 'top-hybrid-header-first');
-
-const siderWidth = computed(() => getSiderAndCollapsedWidth(false));
-
-const siderCollapsedWidth = computed(() => getSiderAndCollapsedWidth(true));
-
-function getSiderAndCollapsedWidth(isCollapsed: boolean) {
-  const {
-    mixChildMenuWidth,
-    collapsedWidth,
-    width: themeWidth,
-    mixCollapsedWidth,
-    mixWidth: themeMixWidth
-  } = themeStore.sider;
-
-  const width = isCollapsed ? collapsedWidth : themeWidth;
-  const mixWidth = isCollapsed ? mixCollapsedWidth : themeMixWidth;
-
-  if (isTopHybridHeaderFirst.value) {
-    return isActiveFirstLevelMenuHasChildren.value ? width : 0;
-  }
-
-  if (isVerticalHybridHeaderFirst.value && !isActiveFirstLevelMenuHasChildren.value) {
-    return 0;
-  }
-
-  const isMixMode = isVerticalMix.value || isTopHybridSidebarFirst.value || isVerticalHybridHeaderFirst.value;
-  let finalWidth = isMixMode ? mixWidth : width;
-
-  if (isVerticalMix.value && appStore.mixSiderFixed && secondLevelMenus.value.length) {
-    finalWidth += mixChildMenuWidth;
-  }
-
-  if (isVerticalHybridHeaderFirst.value && appStore.mixSiderFixed && childLevelMenus.value.length) {
-    finalWidth += mixChildMenuWidth;
-  }
-
-  return finalWidth;
+const collapsed = ref(false);
+const mobileOpen = ref(false);
+const headerSearch = ref('');
+const groups: Array<{ label: string; items: NavItem[] }> = [
+  { label: '工作空间', items: [
+    { label: '总览', path: '/home', icon: IconHome },
+    { label: '处理任务', path: '/ingest/tasks', icon: IconFile },
+    { label: '上传文档', path: '/ingest/upload', icon: IconUpload }
+  ] },
+  { label: '处理与输出', items: [
+    { label: '解析流水线', path: '/ingest/pipeline', icon: IconBoxes },
+    { label: '队列监控', path: '/ingest/queue', icon: IconActivity },
+    { label: '输出目标', path: '/ingest/outputs', icon: IconDatabase }
+  ] },
+  { label: '系统管理', items: [
+    { label: '模型服务', path: '/ingest/models', icon: IconCpu },
+    { label: '基础连接', path: '/ingest/endpoints', icon: IconPlug },
+    { label: '数据字典', path: '/ingest/dictionary', icon: IconBook },
+    { label: '系统设置', path: '/ingest/settings', icon: IconSettings }
+  ] }
+];
+const flatItems = groups.flatMap(group => group.items);
+const current = computed(() => flatItems.find(item => route.path === item.path));
+function active(item: NavItem) { return route.path === item.path }
+function go(path: string) { mobileOpen.value = false; router.push(path) }
+function submitSearch() {
+  const keyword = headerSearch.value.trim().toLowerCase();
+  if (!keyword) return;
+  const matched = flatItems.find(item => item.label.toLowerCase().includes(keyword) || item.path.toLowerCase().includes(keyword));
+  if (matched) { headerSearch.value = ''; go(matched.path); }
 }
 </script>
 
 <template>
-  <AdminLayout
-    v-model:sider-collapse="appStore.siderCollapse"
-    :mode="layoutMode"
-    :scroll-el-id="LAYOUT_SCROLL_EL_ID"
-    :scroll-mode="themeStore.layout.scrollMode"
-    :is-mobile="appStore.isMobile"
-    :full-content="appStore.fullContent"
-    :fixed-top="themeStore.fixedHeaderAndTab"
-    :header-height="themeStore.header.height"
-    :tab-visible="themeStore.tab.visible"
-    :tab-height="themeStore.tab.height"
-    :content-class="appStore.contentXScrollable ? 'overflow-x-hidden' : ''"
-    :sider-visible="siderVisible"
-    :sider-width="siderWidth"
-    :sider-collapsed-width="siderCollapsedWidth"
-    :footer-visible="themeStore.footer.visible"
-    :footer-height="themeStore.footer.height"
-    :fixed-footer="themeStore.footer.fixed"
-    :right-footer="themeStore.footer.right"
-  >
-    <template #header>
-      <GlobalHeader v-bind="headerProps" />
-    </template>
-    <template #tab>
-      <GlobalTab />
-    </template>
-    <template #sider>
-      <GlobalSider />
-    </template>
-    <GlobalMenu />
-    <GlobalContent />
-    <ThemeDrawer />
-    <template #footer>
-      <GlobalFooter />
-    </template>
-  </AdminLayout>
+  <div class="product-layout" :class="{ collapsed, 'mobile-open': mobileOpen, dark: themeStore.darkMode }">
+    <aside class="product-sider">
+      <button class="product-brand" aria-label="返回总览" @click="go('/home')"><span class="product-brand-mark"><IconFile /></span><span class="product-brand-copy"><strong>Unstructured</strong><small>DOCUMENT INTELLIGENCE</small></span></button>
+      <div class="product-workspace"><span class="product-workspace-icon">UP</span><span class="product-workspace-copy"><strong>通用解析平台</strong><small>Production workspace</small></span><IconChevron class="product-workspace-chevron" /></div>
+      <nav class="product-nav" aria-label="主导航"><section v-for="group in groups" :key="group.label"><div class="product-nav-label">{{ group.label }}</div><button v-for="item in group.items" :key="item.path" class="product-nav-item" :class="{ active: active(item) }" :title="collapsed ? item.label : undefined" @click="go(item.path)"><component :is="item.icon" /><span>{{ item.label }}</span><b v-if="item.badge" class="product-nav-badge">{{ item.badge }}</b></button></section></nav>
+      <footer class="product-sider-foot"><div class="product-runtime"><span><i></i>控制台在线</span><b>v0.2</b></div><div class="product-profile"><span class="product-avatar">管</span><span><strong>平台管理员</strong><small>本地控制台</small></span></div></footer>
+    </aside>
+    <button class="product-overlay" aria-label="关闭导航" @click="mobileOpen = false"></button>
+    <section class="product-main">
+      <header class="product-header"><button class="product-icon-button mobile-only" aria-label="打开导航" @click="mobileOpen = true"><IconMenu /></button><div class="product-crumb"><span>通用解析平台</span><i>/</i><strong>{{ current?.label || '工作台' }}</strong></div><label class="product-search"><IconSearch /><input v-model="headerSearch" list="product-nav-search" placeholder="搜索页面并回车跳转" @keydown.enter.prevent="submitSearch" /><datalist id="product-nav-search"><option v-for="item in flatItems" :key="item.path" :value="item.label">{{ item.path }}</option></datalist><kbd>Enter</kbd></label><div class="product-header-actions"><span class="product-environment"><i></i>本地环境</span><button class="product-icon-button desktop-only" :aria-label="collapsed ? '展开侧栏' : '收起侧栏'" @click="collapsed = !collapsed"><IconMenu /></button><button class="product-icon-button" :aria-label="themeStore.darkMode ? '切换浅色模式' : '切换深色模式'" @click="themeStore.toggleThemeScheme"><IconSun v-if="themeStore.darkMode" /><IconMoon v-else /></button><button class="product-icon-button" aria-label="通知"><IconBell /></button></div></header>
+      <main class="product-content"><RouterView /></main>
+    </section>
+  </div>
 </template>
-
-<style lang="scss">
-#__SCROLL_EL_ID__ {
-  @include scrollbar();
-}
-</style>

@@ -462,6 +462,7 @@ export interface DocumentRunSummary {
   ok: boolean;
   element_count?: number;
   chunk_count?: number;
+  elapsed_ms?: number;
 }
 
 export interface DocumentMeta {
@@ -474,6 +475,7 @@ export interface DocumentMeta {
   kb_code?: string;
   business_domain_code?: string;
   runs?: DocumentRunSummary[];
+  warnings?: string[];
 }
 
 export interface DocumentsResponse extends ConsoleEnvelope {
@@ -501,9 +503,44 @@ export function deleteDocument(docId: string) {
   });
 }
 
+export interface PipelineItem {
+  element_id?: string;
+  chunk_id?: string;
+  chunk_index?: number;
+  content_type?: string;
+  text?: string;
+  char_count?: number;
+  truncated?: boolean;
+  metadata?: Record<string, unknown>;
+  origin?: { element_id?: string; resplit?: boolean; note?: string };
+}
+
+export interface PipelineStage {
+  ok?: boolean;
+  count?: number;
+  elapsed_ms?: number;
+  error?: string;
+  mode?: string;
+  elements?: PipelineItem[];
+  chunks?: PipelineItem[];
+  warnings?: unknown[];
+  fallback_note?: string;
+}
+
+export interface PipelineRun {
+  run_id: string;
+  at: string;
+  ok: boolean;
+  elapsed_ms?: number;
+  options?: RunPipelineOptions;
+  stages?: Record<string, PipelineStage>;
+  errors?: { stage?: string; code?: string; message?: string }[];
+  warnings?: unknown[];
+}
+
 export interface DocumentDetailResponse extends ConsoleEnvelope {
   document: Omit<DocumentMeta, 'runs'>;
-  run: Record<string, unknown> | null;
+  run: PipelineRun | null;
 }
 
 /** `GET /documents/{doc_id}` */
@@ -525,7 +562,8 @@ export function runDocumentPipeline(docId: string, options: RunPipelineOptions =
   return consoleRequest<DocumentDetailResponse>({
     url: `/documents/${encodeURIComponent(docId)}/run`,
     method: 'post',
-    data: options
+    data: options,
+    timeout: 30 * 60 * 1000
   });
 }
 
@@ -649,6 +687,59 @@ export interface ServicesResponse extends ConsoleEnvelope {
 /** `GET /services` */
 export function fetchServices() {
   return consoleRequest<ServicesResponse>({ url: '/services' });
+}
+
+// --------------------------------------------------------------------------- //
+// Redis Streams 队列监控（只读）
+// --------------------------------------------------------------------------- //
+export interface QueueConsumer {
+  name: string;
+  pending: number;
+  idle_ms: number;
+  inactive_ms: number;
+}
+
+export interface QueueGroup {
+  name: string;
+  consumers: QueueConsumer[];
+  consumer_count: number;
+  pending: number;
+  lag: number;
+  last_delivered_id: string;
+}
+
+export interface QueueStream {
+  name: string;
+  length: number;
+  last_generated_id: string;
+  groups: QueueGroup[];
+  group_count: number;
+  pending: number;
+  lag: number;
+  consumer_count: number;
+}
+
+export interface QueueMonitorSummary {
+  stream_count: number;
+  messages: number;
+  pending: number;
+  lag: number;
+  consumers: number;
+}
+
+export interface QueueMonitorResponse extends ConsoleEnvelope {
+  configured: boolean;
+  backend: string;
+  prefix: string;
+  address: string;
+  elapsed_ms: number;
+  streams: QueueStream[];
+  summary: QueueMonitorSummary;
+}
+
+/** `GET /queue/monitor`：读取 Redis Streams，不修改消息状态。 */
+export function fetchQueueMonitor() {
+  return consoleRequest<QueueMonitorResponse>({ url: '/queue/monitor' });
 }
 
 export type ServiceAction = 'start' | 'stop' | 'restart';
@@ -794,5 +885,75 @@ export function testModelConnection(key: string, values: Record<string, unknown>
   return consoleRequest<ConsoleEnvelope & { result: ComponentTestResult }>({
     url: `/models/${key}/test`, method: 'post', data: { values },
     timeout: key === 'ocr' ? (Math.min(1800, Math.max(1, Number(values.timeout_s) || 120)) + 10) * 1000 : 120_000
+  });
+}
+
+// --------------------------------------------------------------------------- //
+// §7 解析输出目标
+// --------------------------------------------------------------------------- //
+export type OutputConnectorKey = 'milvus' | 'pgvector' | 'elasticsearch' | 'qdrant' | 'weaviate' | 'http_api';
+
+export interface OutputConnector {
+  key: OutputConnectorKey;
+  title: string;
+  description: string;
+  protocol: 'tcp' | 'http';
+  defaults: Record<string, unknown>;
+}
+
+export interface OutputTarget {
+  id: string;
+  name: string;
+  connector: OutputConnectorKey;
+  enabled: boolean;
+  dim: number;
+  host?: string;
+  port?: number;
+  base_url?: string;
+  database?: string;
+  schema?: string;
+  table?: string;
+  collection?: string;
+  index?: string;
+  path?: string;
+  username?: string;
+  password_configured?: boolean;
+  api_key_configured?: boolean;
+  token_configured?: boolean;
+  created_at?: string;
+  updated_at?: string;
+  last_test?: ComponentTestResult | null;
+}
+
+export interface OutputsResponse extends ConsoleEnvelope {
+  connectors: OutputConnector[];
+  targets: OutputTarget[];
+}
+
+export function fetchOutputTargets() {
+  return consoleRequest<OutputsResponse>({ url: '/outputs' });
+}
+
+export function createOutputTarget(values: Record<string, unknown>) {
+  return consoleRequest<ConsoleEnvelope & { target: OutputTarget }>({
+    url: '/outputs', method: 'post', data: { values }
+  });
+}
+
+export function updateOutputTarget(id: string, values: Record<string, unknown>) {
+  return consoleRequest<ConsoleEnvelope & { target: OutputTarget }>({
+    url: `/outputs/${encodeURIComponent(id)}`, method: 'post', data: { values }
+  });
+}
+
+export function deleteOutputTarget(id: string) {
+  return consoleRequest<ConsoleEnvelope & { deleted: boolean }>({
+    url: `/outputs/${encodeURIComponent(id)}`, method: 'delete'
+  });
+}
+
+export function testOutputTarget(id: string, values?: Record<string, unknown>) {
+  return consoleRequest<ConsoleEnvelope & { result: ComponentTestResult }>({
+    url: `/outputs/${encodeURIComponent(id)}/test`, method: 'post', data: values ? { values } : {}
   });
 }

@@ -120,6 +120,33 @@ export const generatedRoutes: GeneratedRoute[] = [
         }
       },
       {
+        name: 'ingest_outputs',
+        path: '/ingest/outputs',
+        component: 'view.ingest_outputs',
+        meta: {
+          title: 'ingest_outputs',
+          i18nKey: 'route.ingest_outputs'
+        }
+      },
+      {
+        name: 'ingest_pipeline',
+        path: '/ingest/pipeline',
+        component: 'view.ingest_pipeline',
+        meta: {
+          title: 'ingest_pipeline',
+          i18nKey: 'route.ingest_pipeline'
+        }
+      },
+      {
+        name: 'ingest_queue',
+        path: '/ingest/queue',
+        component: 'view.ingest_queue',
+        meta: {
+          title: 'ingest_queue',
+          i18nKey: 'route.ingest_queue'
+        }
+      },
+      {
         name: 'ingest_settings',
         path: '/ingest/settings',
         component: 'view.ingest_settings',
@@ -135,6 +162,15 @@ export const generatedRoutes: GeneratedRoute[] = [
         meta: {
           title: 'ingest_switches',
           i18nKey: 'route.ingest_switches'
+        }
+      },
+      {
+        name: 'ingest_tasks',
+        path: '/ingest/tasks',
+        component: 'view.ingest_tasks',
+        meta: {
+          title: 'ingest_tasks',
+          i18nKey: 'route.ingest_tasks'
         }
       },
       {

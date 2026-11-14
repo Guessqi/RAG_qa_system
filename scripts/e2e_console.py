@@ -202,9 +202,11 @@ def main() -> int:
               f"status={status} ok={body.get('ok')} alive={alive} err={body.get('error')}")
 
     print("\n-- 3. 上传文件（新样式：multipart/form-data，解析器样式） --")
-    sample = ROOT.parent / "RAG知识库问答模块技术方案-F03-F08.md"
+    # Keep the fixture inside this repository so the check works in a clean clone
+    # and does not depend on a sibling workspace document.
+    sample = ROOT / "README.md"
     if not sample.is_file():
-        candidates = sorted((ROOT.parent).glob("*.md"))
+        candidates = sorted(ROOT.glob("*.md"))
         sample = candidates[0] if candidates else None
     if sample is None:
         check("找到用于上传的样例文档", False, "工作区没有 .md")

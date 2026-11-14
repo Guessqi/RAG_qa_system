@@ -13,16 +13,16 @@ const createGuard = new Function('useRouteStore', `${code}\nreturn createRouteGu
 const component = { render: () => null };
 
 for (const [target, expected] of [
-  ['/', '/ingest/upload'],
-  ['/login', '/ingest/upload'],
-  ['/login/pwd-login?redirect=/home', '/ingest/upload'],
+  ['/', '/home'],
+  ['/login', '/home'],
+  ['/login/pwd-login?redirect=/home', '/home'],
   ['/ingest/chunking?document=demo#result', '/ingest/chunking?document=demo#result'],
   ['/unknown', '/unknown']
 ]) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { name: 'root', path: '/', redirect: '/ingest/upload' },
+      { name: 'root', path: '/', redirect: '/home' },
       { name: 'not-found', path: '/:pathMatch(.*)*', component }
     ]
   });
@@ -34,6 +34,7 @@ for (const [target, expected] of [
       this.isInitConstantRoute = true;
     },
     async initAuthRoute() {
+      router.addRoute({ name: 'home', path: '/home', component });
       router.addRoute({ name: 'ingest_upload', path: '/ingest/upload', component });
       router.addRoute({ name: 'ingest_chunking', path: '/ingest/chunking', component });
       this.isInitAuthRoute = true;

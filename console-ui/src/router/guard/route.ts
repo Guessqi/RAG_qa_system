@@ -16,7 +16,7 @@ export function createRouteGuard(router: Router) {
       initialized = true;
     }
     if (to.name === 'login' || to.path === '/login' || to.path.startsWith('/login/')) {
-      return { name: 'ingest_upload' as RouteKey, replace: true };
+      return { name: 'home' as RouteKey, replace: true };
     }
     // 注册路由后重新匹配深链接，保留查询和 hash。
     if (initialized) {

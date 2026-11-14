@@ -585,9 +585,73 @@ storage-service 没起 / 令牌不匹配 / 后端配置错时**自动降级**：
 
 响应 `{ "ok": true, "text": "…", "lines": 200 }`
 
+### `GET /queue/monitor`
+
+只读扫描 MQ 配置中 `stream_prefix` 对应的 Redis Streams，返回 Stream 长度、
+Consumer Groups、Consumers、PEL（pending）与 lag。该接口不会读取消息正文、ACK、
+claim 或删除消息。
+
+```json
+{
+  "ok": true,
+  "backend": "redis-streams",
+  "prefix": "ingest",
+  "address": "127.0.0.1:6379/0",
+  "summary": { "stream_count": 2, "messages": 24, "pending": 1, "lag": 3, "consumers": 2 },
+  "streams": [{ "name": "ingest:parse", "length": 12, "groups": [] }]
+}
+```
+
+Redis 不可用时返回 `ok:false`、空 `streams` 以及 `queue_unavailable` 错误；控制台据此
+显示降级状态，不生成模拟监控数据。当前 request/reply 传输没有独立重试或死信队列。
+
 ---
 
-## 6. 前端页面清单（对应四个功能）
+## 6. 解析输出目标
+
+输出目标是控制面配置。当前接口负责连接资料的 CRUD、密钥遮罩和轻量探活；
+不在控制台请求线程中执行建表、建集合或向量写入。
+
+### `GET /outputs`
+
+返回连接器目录和已保存目标：
+
+```json
+{
+  "ok": true,
+  "connectors": [{ "key": "milvus", "title": "Milvus", "protocol": "tcp", "defaults": {} }],
+  "targets": [{
+    "id": "out-123", "name": "生产向量库", "connector": "milvus",
+    "enabled": true, "dim": 1024, "password_configured": true,
+    "last_test": { "ok": true, "detail": "TCP 端口可达", "elapsed_ms": 2.1 }
+  }]
+}
+```
+
+密钥字段不会返回原文，只返回 `password_configured`、`api_key_configured`、
+`token_configured`。
+
+### `POST /outputs`
+
+请求 `{ "values": { ... } }`，创建输出目标。
+
+### `POST /outputs/{id}`
+
+请求 `{ "values": { ... } }`，更新输出目标。密钥留空表示保留已有值；传
+`clear_password=true`、`clear_api_key=true` 或 `clear_token=true` 才会删除密钥。
+
+### `DELETE /outputs/{id}`
+
+删除一个输出目标。
+
+### `POST /outputs/{id}/test`
+
+请求体为空时测试已保存配置并记录 `last_test`；传 `{ "values": { ... } }`
+时测试当前表单草稿但不落盘。TCP 类型验证端口可达，HTTP 类型验证服务端点可达。
+
+---
+
+## 7. 前端页面清单（对应四个功能）
 
 | 路由 | 页面 | 用到的接口 |
 |---|---|---|
@@ -597,5 +661,6 @@ storage-service 没起 / 令牌不匹配 / 后端配置错时**自动降级**：
 | `/ingest-console/config` | **全部控制开关**（搜索/分组/三态值/保存/重置） | §2 |
 | `/ingest-console/components` | **组件接入**（8 个组件、逐字段、测试连通） | §3 |
 | `/ingest-console/services` | 服务状态与启停、看日志 | §1、§5 |
+| `/ingest/outputs` | **解析结果与向量输出目标** | §6 |
 
 `GET /health` 用于顶部状态条（四个服务的存活指示灯）。

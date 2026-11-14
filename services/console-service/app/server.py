@@ -25,6 +25,8 @@ from typing import Any, Callable
 
 from . import components as components_mod
 from . import models as models_mod
+from . import output_targets as output_targets_mod
+from . import queue_monitor as queue_monitor_mod
 from . import services as services_mod
 from .config_catalog import build_catalog
 from .config_store import (
@@ -63,6 +65,8 @@ _MODEL_RE = re.compile(r"^/models/(?P<key>embedding|vlm|ocr)(?P<test>/test)?$")
 _COMPONENT_TEST_RE = re.compile(r"^/components/(?P<key>[^/]+)/test$")
 _SERVICE_ACTION_RE = re.compile(r"^/services/(?P<name>[^/]+)/(?P<action>start|stop|restart)$")
 _SERVICE_LOG_RE = re.compile(r"^/services/(?P<name>[^/]+)/log$")
+_OUTPUT_RE = re.compile(r"^/outputs/(?P<target_id>[^/]+)$")
+_OUTPUT_TEST_RE = re.compile(r"^/outputs/(?P<target_id>[^/]+)/test$")
 
 MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 """multipart 请求体的额外余量（boundary + 每段头部 + 普通字段）。
@@ -208,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
             handler = self._resolve(method, path)
             if handler is None:
                 if method == "GET" and not path.startswith(
-                    ("/health", "/config", "/components", "/models", "/documents", "/services", "/upload")
+                    ("/health", "/config", "/components", "/models", "/documents", "/services", "/outputs", "/queue", "/upload")
                 ):
                     self._serve_static(parsed.path)
                     return
@@ -242,6 +246,9 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/upload"): self._h_upload,
             ("GET", "/documents"): self._h_documents,
             ("GET", "/services"): self._h_services,
+            ("GET", "/outputs"): self._h_outputs,
+            ("POST", "/outputs"): self._h_outputs,
+            ("GET", "/queue/monitor"): self._h_queue_monitor,
         }
         if (method, path) in table:
             return table[(method, path)]
@@ -261,6 +268,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._h_service_action
         if method == "GET" and _SERVICE_LOG_RE.match(path):
             return self._h_service_log
+        if method == "POST" and _OUTPUT_TEST_RE.match(path):
+            return self._h_output_test
+        if method == "POST" and _OUTPUT_RE.match(path):
+            return self._h_output_update
+        if method == "DELETE" and _OUTPUT_RE.match(path):
+            return self._h_output_delete
         return None
 
     # ----------------------------------------------------------------- #
@@ -413,6 +426,62 @@ class Handler(BaseHTTPRequestHandler):
 
     def _h_test_all(self, _path: str, _query: dict[str, Any]) -> None:
         self._ok(results=components_mod.test_all())
+
+    # ----------------------------------------------------------------- #
+    # 解析输出目标
+    # ----------------------------------------------------------------- #
+    def _h_outputs(self, _path: str, _query: dict[str, Any]) -> None:
+        if self.command == "GET":
+            self._ok(connectors=output_targets_mod.connector_catalog(), targets=output_targets_mod.list_targets())
+            return
+        payload = self._read_json()
+        values = payload.get("values")
+        if not isinstance(values, dict):
+            raise ApiError("bad_request", "需要 {\"values\": {...}}")
+        try:
+            target = output_targets_mod.create_target(values)
+        except ValueError as exc:
+            raise ApiError("invalid_output", str(exc)) from None
+        self._ok(target=target)
+
+    def _h_output_update(self, path: str, _query: dict[str, Any]) -> None:
+        match = _OUTPUT_RE.match(path)
+        assert match is not None
+        payload = self._read_json()
+        values = payload.get("values")
+        if not isinstance(values, dict):
+            raise ApiError("bad_request", "需要 {\"values\": {...}}")
+        try:
+            target = output_targets_mod.update_target(match.group("target_id"), values)
+        except ValueError as exc:
+            raise ApiError("invalid_output", str(exc)) from None
+        if target is None:
+            raise ApiError("not_found", "输出目标不存在", 404)
+        self._ok(target=target)
+
+    def _h_output_delete(self, path: str, _query: dict[str, Any]) -> None:
+        match = _OUTPUT_RE.match(path)
+        assert match is not None
+        if not output_targets_mod.delete_target(match.group("target_id")):
+            raise ApiError("not_found", "输出目标不存在", 404)
+        self._ok(deleted=True)
+
+    def _h_output_test(self, path: str, _query: dict[str, Any]) -> None:
+        match = _OUTPUT_TEST_RE.match(path)
+        assert match is not None
+        payload = self._read_json()
+        values = payload.get("values") if isinstance(payload.get("values"), dict) else None
+        try:
+            result = output_targets_mod.test_target(match.group("target_id"), values)
+        except ValueError as exc:
+            raise ApiError("invalid_output", str(exc)) from None
+        if result is None:
+            raise ApiError("not_found", "输出目标不存在", 404)
+        self._ok(result=result)
+
+    def _h_queue_monitor(self, _path: str, _query: dict[str, Any]) -> None:
+        result = queue_monitor_mod.monitor()
+        self._send_json(result)
 
     # ----------------------------------------------------------------- #
     # 上传与文档

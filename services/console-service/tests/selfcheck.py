@@ -34,6 +34,8 @@ sys.path.insert(0, str(ROOT))
 from app import components as components_mod  # noqa: E402
 from app import config_store  # noqa: E402
 from app import object_store  # noqa: E402
+from app import output_targets  # noqa: E402
+from app import queue_monitor  # noqa: E402
 from app.config_catalog import SOURCES, build_catalog, extract_service  # noqa: E402
 from app.multipart import (  # noqa: E402
     MultipartError,
@@ -874,6 +876,8 @@ def test_routes() -> None:
         ("/components/redis/test", server._COMPONENT_TEST_RE, True),
         ("/services/filter/restart", server._SERVICE_ACTION_RE, True),
         ("/services/chunk/log", server._SERVICE_LOG_RE, True),
+        ("/outputs/out-123", server._OUTPUT_RE, True),
+        ("/outputs/out-123/test", server._OUTPUT_TEST_RE, True),
         ("/documents", server._DOC_RE, False),
     ]
     for path, regex, should_match in cases:
@@ -882,6 +886,63 @@ def test_routes() -> None:
 
     options = server.ConsoleSettings() if hasattr(server, "ConsoleSettings") else ConsoleSettings()
     check("默认端口 10010", options.port == 10010, str(options.port))
+
+
+def test_output_targets() -> None:
+    print("\n-- 13. 解析输出目标（CRUD / 密钥遮罩 / 探活）--")
+    path = Path(output_targets.OUTPUT_TARGETS_FILE)
+    backup = path.read_bytes() if path.is_file() else None
+    try:
+        path.unlink(missing_ok=True)
+        catalog = output_targets.connector_catalog()
+        check("连接器目录含 Milvus", any(item["key"] == "milvus" for item in catalog))
+        check("连接器目录含 pgvector", any(item["key"] == "pgvector" for item in catalog))
+
+        created = output_targets.create_target({
+            "name": "测试 Milvus",
+            "connector": "milvus",
+            "host": "127.0.0.1",
+            "port": 1,
+            "collection": "chunks",
+            "password": "never-return-this",
+            "dim": 1024,
+            "enabled": True,
+        })
+        check("创建返回输出 ID", str(created["id"]).startswith("out-"))
+        eq("密钥只返回 configured", created["password_configured"], True)
+        check("创建响应不回显密码", "password" not in created)
+        eq("列表有一项", len(output_targets.list_targets()), 1)
+
+        updated = output_targets.update_target(created["id"], {"name": "主向量库", "password": ""})
+        check("更新成功", updated is not None)
+        eq("空密码保留既有密钥", (updated or {}).get("password_configured"), True)
+        eq("更新名称", (updated or {}).get("name"), "主向量库")
+
+        result = output_targets.test_target(created["id"], timeout=0.1)
+        check("关闭端口探活收敛成结果", isinstance(result, dict) and result.get("ok") is False)
+        check("探活结果被持久化", output_targets.list_targets()[0].get("last_test") is not None)
+        check("删除成功", output_targets.delete_target(created["id"]))
+        eq("删除后为空", output_targets.list_targets(), [])
+    finally:
+        if backup is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(backup)
+
+
+def test_queue_monitor_unavailable() -> None:
+    print("\n-- 14. 队列监控不可用时的稳定响应 --")
+    original = components_mod.get_values
+    try:
+        components_mod.get_values = lambda _key: {"host": "127.0.0.1", "port": 1, "password": "", "db": 0, "stream_prefix": "ingest"}
+        result = queue_monitor.monitor(timeout=0.1)
+        eq("关闭端口返回 ok=false", result["ok"], False)
+        eq("后端标识为 redis-streams", result["backend"], "redis-streams")
+        eq("失败时 streams 为空", result["streams"], [])
+        check("失败响应带可读错误", bool(result.get("error", {}).get("message")))
+    finally:
+        components_mod.get_values = original
 
 
 def main() -> int:
@@ -901,6 +962,8 @@ def main() -> int:
     test_upload_auth()
     test_emulate_format_warnings()
     test_routes()
+    test_output_targets()
+    test_queue_monitor_unavailable()
     print()
     print("=" * 78)
     print(f"通过 {_PASS} / 失败 {_FAIL}")
