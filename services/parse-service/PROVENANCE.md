@@ -4,7 +4,7 @@
 
 | 项 | 值 |
 |---|---|
-| 源目录 | `D:\Code\reemoon-ai-develop\unstructured_parser` |
+| 源目录 | `<reference-repo>/unstructured_parser` |
 | 复制时间 | 见本目录文件时间戳（复制自 2026-09 的仓库快照） |
 | 复制方式 | 逐字复制，**未修改任何文件** |
 | 排除项 | `.venv/`（1.39 GB，44k 文件）、`__pycache__/`（复制后已清理） |
@@ -25,8 +25,8 @@
 复现命令：
 
 ```powershell
-$src='D:\Code\reemoon-ai-develop\unstructured_parser'
-$dst='D:\Work\dshwork\reemoon-ingest-microservices\services\parse-service'
+$src='<reference-repo>/unstructured_parser'
+$dst='<repo-root>\services\parse-service'
 # 对 $src 下每个（非 __pycache__）文件与 $dst 同名文件比对 Get-FileHash -Algorithm SHA256
 ```
 

@@ -1,8 +1,8 @@
 """摄入链路的公共数据模型：元素（Element）与文档标识。
 
 对齐来源（只读参考，未修改）：
-    D:\\Code\\reemoon-ai-develop\\unstructured_parser\\app\\core\\unstructured_parser.py:156-164
-    D:\\Code\\reemoon-ai-develop\\reemoon-ai-sys\\app\\ai\\ingest\\file_parser.py:17-24
+    <reference-repo>\\unstructured_parser\\app\\core\\unstructured_parser.py:156-164
+    <reference-repo>\\reemoon-ai-sys\\app\\ai\\ingest\\file_parser.py:17-24
 
 解析侧的元素 schema 是::
 

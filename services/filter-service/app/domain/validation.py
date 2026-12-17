@@ -1,7 +1,7 @@
 """表格硬校验：把入库侧（ingest）的三条硬校验前置到过滤阶段。
 
 **原样移植**，唯一来源（只读参考，未修改）：
-    ``D:\\Code\\reemoon-ai-develop\\reemoon-ai-sys\\app\\ai\\ingest\\ingest_file.py:921-968``
+    ``<reference-repo>\\reemoon-ai-sys\\app\\ai\\ingest\\ingest_file.py:921-968``
     （``_build_table_nodes`` 内的「硬校验 1/2/3」）
 
 原逻辑在**入库侧**：校验失败直接 ``raise RuntimeError`` 让整单重试。过滤服务里

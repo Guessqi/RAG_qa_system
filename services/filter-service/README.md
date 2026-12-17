@@ -84,16 +84,16 @@ services/filter-service/
 
 ## 3. 运行与自检
 
-解释器：`D:\CompilePackage\conda\python.exe`（3.13.9，已有 pydantic 2.12.4；
+解释器：`python`（3.13.9，已有 pydantic 2.12.4；
 **没有** fastapi / uvicorn / llama_index / unstructured / pymilvus）。
 
 ```powershell
 # 自检（不需要 fastapi）
-$env:PYTHONPATH='D:\Work\dshwork\reemoon-ingest-microservices\packages\ingest_contracts\src;D:\Work\dshwork\reemoon-ingest-microservices\services\filter-service'
-& 'D:\CompilePackage\conda\python.exe' -m tests.selfcheck
+$env:PYTHONPATH='<repo-root>\packages\ingest_contracts\src;<repo-root>\services\filter-service'
+& 'python' -m tests.selfcheck
 
 # HTTP 模式（需要先 pip install fastapi uvicorn）
-& 'D:\CompilePackage\conda\python.exe' -m app.main
+& 'python' -m app.main
 ```
 
 `tests/selfcheck.py` 的 A–I 组覆盖：契约行为/计数、清洗 7 条规则、截断（opt-in）、
@@ -107,7 +107,7 @@ $env:PYTHONPATH='D:\Work\dshwork\reemoon-ingest-microservices\packages\ingest_co
 
 ## 4. 与原实现的对应关系（源文件:行号）
 
-源仓库：`D:\Code\reemoon-ai-develop\reemoon-ai-sys\`（**只读，未修改任何文件**）
+源仓库：`<reference-repo>/reemoon-ai-sys\`（**只读，未修改任何文件**）
 
 ### 4.1 常量 `app/domain/constants.py`
 

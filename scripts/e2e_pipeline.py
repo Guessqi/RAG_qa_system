@@ -8,7 +8,7 @@
 先按 README 的说明起四个进程，然后运行本脚本::
 
     $env:PYTHONPATH="$root\\packages\\ingest_contracts\\src;$root\\services\\orchestrator"
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\e2e_pipeline.py
+    & 'python' scripts\\e2e_pipeline.py
 """
 
 from __future__ import annotations

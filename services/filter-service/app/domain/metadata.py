@@ -1,7 +1,7 @@
 """切片元数据构造：``ingest_file.py`` 相关函数的原样移植。
 
 **原样移植**，唯一来源（只读参考，未修改）：
-    ``D:\\Code\\reemoon-ai-develop\\reemoon-ai-sys\\app\\ai\\ingest\\ingest_file.py``
+    ``<reference-repo>\\reemoon-ai-sys\\app\\ai\\ingest\\ingest_file.py``
 
 逐函数对应关系：
 

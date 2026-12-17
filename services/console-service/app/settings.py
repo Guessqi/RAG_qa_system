@@ -77,13 +77,9 @@ def _env_float(names: tuple[str, ...], default: float) -> float:
 def _default_python() -> str:
     """受管服务用哪个解释器跑。
 
-    优先 ``D:\\CompilePackage\\conda\\python.exe``（本机已验证可用且自带 pydantic/httpx），
-    否则回退当前解释器。
+    可通过 ``CONSOLE_PYTHON`` 显式指定；未配置时使用启动控制台的当前解释器。
     """
-    candidate = Path(r"D:\CompilePackage\conda\python.exe")
-    if candidate.is_file():
-        return str(candidate)
-    return sys.executable
+    return _env("CONSOLE_PYTHON") or sys.executable
 
 
 @dataclass(frozen=True)

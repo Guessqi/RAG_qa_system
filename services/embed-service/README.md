@@ -9,7 +9,7 @@
 * ✅ 产出与 `_document_to_dict` 字段一致、按 `MILVUS_BATCH_SIZE=100` 分好组的 Milvus 行载荷，
   由调用方决定是否写库。
 
-来源逻辑（只读参考，**未修改**）：`D:\Code\reemoon-ai-develop\reemoon-ai-sys\`。
+来源逻辑（只读参考，**未修改**）：`<reference-repo>/reemoon-ai-sys\`。
 
 ---
 
@@ -441,8 +441,8 @@ embed-service 的权威路径（`PayloadOptions.authoritative=True`）**优先�
 ## 10. 自检（真的能跑，且不联网）
 
 ```powershell
-$env:PYTHONPATH='D:\Work\dshwork\reemoon-ingest-microservices\packages\ingest_contracts\src;D:\Work\dshwork\reemoon-ingest-microservices\services\embed-service'
-& 'D:\CompilePackage\conda\python.exe' -m tests.selfcheck
+$env:PYTHONPATH='<repo-root>\packages\ingest_contracts\src;<repo-root>\services\embed-service'
+& 'python' -m tests.selfcheck
 ```
 
 * 不需要 pytest / fastapi / 网络；用 `DeterministicStubBackend` 与 `httpx.MockTransport`；
@@ -463,7 +463,7 @@ Windows 控制台默认 GBK，自检已在导入期把 stdout/stderr 重配为 U
 
 | 组件 | 状态 |
 |---|---|
-| Python | `D:\CompilePackage\conda\python.exe` 3.13.9 |
+| Python | `python` 3.13.9 |
 | pydantic | 2.12.4 ✅ |
 | httpx | 0.28.1 ✅ |
 | fastapi / uvicorn | ❌ 未安装（HTTP 层保护性跳过；`create_app()` 会给出安装提示） |
@@ -476,7 +476,7 @@ Windows 控制台默认 GBK，自检已在导入期把 stdout/stderr 重配为 U
 ```powershell
 $env:PYTHONPATH='<repo>\packages\ingest_contracts\src;<repo>\services\embed-service'
 # 需先安装：pip install 'fastapi>=0.110' 'uvicorn>=0.27'
-& 'D:\CompilePackage\conda\python.exe' -m uvicorn app.main:app --host 0.0.0.0 --port 8300
+& 'python' -m uvicorn app.main:app --host 0.0.0.0 --port 8300
 ```
 
 `app.main` 在无 fastapi 时仍可 import（`app = None`，并打印安装提示），

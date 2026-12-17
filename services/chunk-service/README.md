@@ -1,6 +1,6 @@
 # chunk-service（二次切片微服务）
 
-把原单体 `D:\Code\reemoon-ai-develop\reemoon-ai-sys\app\ai\ingest\` 里**主服务侧的二次切片逻辑**
+把原单体 `<reference-repo>/reemoon-ai-sys\app\ai\ingest\` 里**主服务侧的二次切片逻辑**
 忠实搬到独立服务。参考源码**只读**，未做任何修改。
 
 * 端口：**10003**（`ingest_contracts.DEFAULT_PORTS[StageName.CHUNK]`）
@@ -135,7 +135,7 @@ llama_index 的 `chunk_size` / `chunk_overlap` 单位是 **token**，不是字�
 ### 如何跑**逐字节等价**的 splitter（生产必须做）
 
 1. **装 `llama-index-core`**（>=0.11）。本机实测可用的获取途径：
-   **源仓库自带** `D:\Code\reemoon-ai-develop\reemoon-ai-sys\.venv\Lib\site-packages`
+   **源仓库自带** `<reference-repo>/reemoon-ai-sys\.venv\Lib\site-packages`
    里就有 `llama_index`（配 uv 的 `cpython-3.14`），把它加进 `PYTHONPATH` 即可跑真实现
    （本 README §6 命令 2 就是这么跑的，37/37 全绿）。生产部署直接
    `pip install 'llama-index-core>=0.11'` 或用本包的 extra：`pip install '.[llama]'`。
@@ -211,7 +211,7 @@ chunk_id 逐字节硬编码比对、occurrence 递增、milvus_pk 取值域/确�
 **Milvus 行顶层字段透传到 `Chunk`**、**`dense_text` = EMBED 渲染（硬编码期望值）**、
 降级 splitter 的预算与 overlap、HTTP 层保护性导入。
 
-**(b) 原实现对照**（`D:\Code\reemoon-ai-develop` 可读时才跑）：
+**(b) 原实现对照**（`<reference-repo>` 可读时才跑）：
 用 `ast` 抽取原文件里的**原始函数体**、用 stub 顶掉 llama_index 后**真的执行原实现**，逐值比对
 `chunk_identity` 全文、`TableRowSplitter`（含异常文案）、`TextCleaner`/`TextTruncator`、
 `ingest_file.py` 的 `_as_int` / `_document_to_dict` / `_is_pre_chunked_doc` /
@@ -226,8 +226,8 @@ chunk_id 逐字节硬编码比对、occurrence 递增、milvus_pk 取值域/确�
 ### 命令 1（本机 conda python 3.13，无 llama_index —— 主验证）
 
 ```powershell
-$env:PYTHONPATH='D:\Work\dshwork\reemoon-ingest-microservices\packages\ingest_contracts\src;D:\Work\dshwork\reemoon-ingest-microservices\services\chunk-service'
-& 'D:\CompilePackage\conda\python.exe' -m tests.selfcheck
+$env:PYTHONPATH='<repo-root>\packages\ingest_contracts\src;<repo-root>\services\chunk-service'
+& 'python' -m tests.selfcheck
 ```
 
 ```
@@ -235,7 +235,7 @@ $env:PYTHONPATH='D:\Work\dshwork\reemoon-ingest-microservices\packages\ingest_co
 chunk-service 离线自检
 python      : 3.13.9
 llama_index : 不可用（走降级实现）
-参考源码    : D:\Code\reemoon-ai-develop\reemoon-ai-sys (可读)
+参考源码    : <reference-repo>/reemoon-ai-sys (可读)
 ==============================================================================
 ... （逐项 PASS，略；新增项见 §6 (a) 加粗部分）
 -- 4. table --
@@ -265,8 +265,8 @@ exit=0
 ### 命令 2（可选，用原 `.venv` 的 python3.14 + llama-index-core 跑真实现对照）
 
 ```powershell
-$env:PYTHONPATH='D:\Code\reemoon-ai-develop\reemoon-ai-sys\.venv\Lib\site-packages;D:\Work\dshwork\reemoon-ingest-microservices\packages\ingest_contracts\src;D:\Work\dshwork\reemoon-ingest-microservices\services\chunk-service'
-& 'C:\Users\Administrator\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe' -m tests.selfcheck
+$env:PYTHONPATH='<reference-repo>/reemoon-ai-sys\.venv\Lib\site-packages;<repo-root>\packages\ingest_contracts\src;<repo-root>\services\chunk-service'
+& '<python-3.14>' -m tests.selfcheck
 ```
 
 ```

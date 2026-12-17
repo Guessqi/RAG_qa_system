@@ -35,7 +35,7 @@ ASCII 文本约 4 字符/token → `512 token ≈ 2048 字符` > 1200
 运行（由 `scripts/run_fidelity.ps1 -Checker` 起服务后调用）::
 
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src'
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\check_long_document_stress.py
+    & 'python' scripts\\check_long_document_stress.py
 """
 
 from __future__ import annotations

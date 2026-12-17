@@ -5,12 +5,12 @@
 1) 只起服务（在默认端口上，供手工 curl / 联调）::
 
        $env:PYTHONPATH='...\\packages\\ingest_contracts\\src;...\\services\\orchestrator'
-       & 'D:\\CompilePackage\\conda\\python.exe' scripts\\dev_stub_services.py --serve
+       & 'python' scripts\\dev_stub_services.py --serve
 
 2) 真机冒烟：起 4 个桩服务（端口由操作系统分配，避免占用冲突），
    用真实 HTTP 把编排器跑通，然后关闭并打印结果::
 
-       & 'D:\\CompilePackage\\conda\\python.exe' scripts\\dev_stub_services.py --smoke
+       & 'python' scripts\\dev_stub_services.py --smoke
 
 桩服务只实现契约的最小语义，用来验证"接线"是否正确（URL、multipart、JSON、
 状态码、字段名），**不实现真实算法**。

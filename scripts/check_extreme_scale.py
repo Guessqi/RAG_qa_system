@@ -19,7 +19,7 @@
 运行（由 run_stress.ps1 -ScaleMb 起服务后调用）::
 
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src'
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\check_extreme_scale.py --max-mb 10
+    & 'python' scripts\\check_extreme_scale.py --max-mb 10
 """
 
 from __future__ import annotations

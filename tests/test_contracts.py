@@ -2,7 +2,7 @@
 
 运行：
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src'
-    & 'D:\\CompilePackage\\conda\\python.exe' tests\\test_contracts.py
+    & 'python' tests\\test_contracts.py
 """
 
 from __future__ import annotations

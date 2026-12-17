@@ -1,6 +1,6 @@
 """filter-service 的 HTTP 入口（FastAPI）。
 
-**保护性导入**：本机解释器（``D:\\CompilePackage\\conda\\python.exe``，3.13.9）没有
+**保护性导入**：本机解释器（``python``，3.13.9）没有
 安装 fastapi / uvicorn，因此本模块对该依赖做 try/except 保护：
 
 * 有 fastapi → 暴露 ``app``（ASGI 应用）与 ``create_app()``；

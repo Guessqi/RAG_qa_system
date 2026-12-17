@@ -2,8 +2,8 @@
 
 运行::
 
-    $env:PYTHONPATH='D:\\Work\\dshwork\\reemoon-ingest-microservices\\packages\\ingest_contracts\\src;D:\\Work\\dshwork\\reemoon-ingest-microservices\\services\\embed-service'
-    & 'D:\\CompilePackage\\conda\\python.exe' -m tests.selfcheck
+    $env:PYTHONPATH='<repo-root>\\packages\\ingest_contracts\\src;<repo-root>\\services\\embed-service'
+    & 'python' -m tests.selfcheck
 
 覆盖：
   1. DeterministicStubBackend：同文本两次完全相同 / 不同文本不同 / 维度 1024 / L2 范数 ≈ 1

@@ -3,7 +3,7 @@
 覆盖切片决策树里最容易做错的分支。运行::
 
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src;...\\services\\chunk-service'
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\check_chunk_behavior.py
+    & 'python' scripts\\check_chunk_behavior.py
 """
 
 from __future__ import annotations

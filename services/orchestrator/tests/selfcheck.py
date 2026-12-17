@@ -2,7 +2,7 @@
 
 运行：
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src;...\\services\\orchestrator'
-    & 'D:\\CompilePackage\\conda\\python.exe' -m tests.selfcheck
+    & 'python' -m tests.selfcheck
 """
 
 from __future__ import annotations

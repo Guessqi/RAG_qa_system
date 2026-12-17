@@ -3,7 +3,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\run_fidelity.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\run_fidelity.ps1 -MaxBytes 200000
-#   powershell -ExecutionPolicy Bypass -File scripts\run_fidelity.ps1 -File D:\path\to\doc.md
+#   powershell -ExecutionPolicy Bypass -File scripts\run_fidelity.ps1 -File <path-to-doc.md>
 #   powershell -ExecutionPolicy Bypass -File scripts\run_fidelity.ps1 -NoUnify
 #       ^ reproduce the OLD two-stage slicing (shows the .txt rejection / truncation)
 #
@@ -29,7 +29,7 @@ $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 
 $root = Split-Path -Parent $PSScriptRoot
-$python = 'D:\CompilePackage\conda\python.exe'
+$python = 'python'
 if (-not (Test-Path $python)) { $python = 'python' }
 $contracts = Join-Path $root 'packages\ingest_contracts\src'
 $logDir = Join-Path $root '.fidelity-logs'

@@ -7,17 +7,22 @@ chunk_id 是 MySQL 主键与 Milvus 主键的共同来源，**必须逐字节一
 运行::
 
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src;...\\services\\chunk-service'
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\check_identity_parity.py
+    & 'python' scripts\\check_identity_parity.py
 """
 
 from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
-SOURCE = Path(r"D:\Code\reemoon-ai-develop\reemoon-ai-sys\app\ai\ingest\chunk_identity.py")
+ROOT = Path(__file__).resolve().parent.parent
+REFERENCE_REPO = Path(
+    os.getenv("INGEST_REFERENCE_REPO") or ROOT / ".references" / "reemoon-ai-develop"
+)
+SOURCE = REFERENCE_REPO / "reemoon-ai-sys" / "app" / "ai" / "ingest" / "chunk_identity.py"
 
 PASSED: list[str] = []
 FAILED: list[str] = []

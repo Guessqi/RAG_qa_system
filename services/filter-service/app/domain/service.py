@@ -1,7 +1,7 @@
 """过滤阶段的编排入口：``run_filter()``。
 
 **原样移植**的编排语义，来源（只读参考，未修改）：
-    ``D:\\Code\\reemoon-ai-develop\\reemoon-ai-sys\\app\\ai\\ingest\\ingest_file.py``
+    ``<reference-repo>\\reemoon-ai-sys\\app\\ai\\ingest\\ingest_file.py``
 
 与源实现的分步对应：
 

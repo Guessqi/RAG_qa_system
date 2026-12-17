@@ -30,9 +30,9 @@ chunk 会一路装到 600 再硬切。`CHUNKING_COMBINE_TEXT_UNDER_N_CHARS` 同�
 FastAPI 全家桶，其中 numba 的 ``@njit(cache=True)`` 在"把包放在 PYTHONPATH 上"时会报
 ``no locator available``。用 ``NUMBA_DISABLE_JIT=1`` 绕过（分块本身不需要 JIT）::
 
-    $env:PYTHONPATH='D:\\Code\\reemoon-ai-develop\\unstructured_parser'
+    $env:PYTHONPATH='<reference-repo>\\unstructured_parser'
     $env:NUMBA_DISABLE_JIT='1'
-    & 'D:\\Code\\reemoon-ai-develop\\unstructured_parser\\.venv\\Scripts\\python.exe' `
+    & '<reference-repo>\\unstructured_parser\\.venv\\Scripts\\python.exe' `
         scripts\\measure_parser_chunking_params.py
 """
 
@@ -48,7 +48,7 @@ from statistics import mean, median
 # 必须在 import unstructured（进而 numba）之前设置
 os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
 
-WORKSPACE = Path(__file__).resolve().parent.parent.parent  # D:\Work\dshwork
+WORKSPACE = Path(__file__).resolve().parent.parent.parent  # <workspace>
 DOCS = [
     WORKSPACE / "RAG知识库问答模块技术方案-F03-F08.md",
     WORKSPACE / "RAG知识库链路优化技术方案.md",

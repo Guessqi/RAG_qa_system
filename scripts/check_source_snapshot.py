@@ -3,7 +3,7 @@
 ## 为什么需要它
 
 `services/parse-service/` 是 **12:16 那一刻**对
-`D:\\Code\\reemoon-ai-develop\\unstructured_parser` 的逐字复制；`PROVENANCE.md` 里
+`<reference-repo>\\unstructured_parser` 的逐字复制；`PROVENANCE.md` 里
 记录并验证过"92 个文件 SHA-256 逐字节一致"。
 
 但**源仓库是活的**：本次会话期间它就被人改了 10 个文件（14:12–14:45），其中
@@ -18,7 +18,7 @@
 
 运行::
 
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\check_source_snapshot.py
+    & 'python' scripts\\check_source_snapshot.py
     & '...' scripts\\check_source_snapshot.py --fail-on-drift   # 有漂移就退出码 1
 """
 
@@ -26,18 +26,22 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+REFERENCE_REPO = Path(
+    os.getenv("INGEST_REFERENCE_REPO") or ROOT / ".references" / "reemoon-ai-develop"
+)
 
 # 我们持有的快照 → 它对应的源目录
 SNAPSHOTS: list[tuple[str, Path, Path]] = [
     (
         "parse-service（12:16 逐字复制）",
         ROOT / "services" / "parse-service",
-        Path(r"D:\Code\reemoon-ai-develop\unstructured_parser"),
+        REFERENCE_REPO / "unstructured_parser",
     ),
 ]
 

@@ -11,7 +11,7 @@ filter-service 的静默截断，把 chunk-service 的 `fail_on_truncate=True` �
 
 运行::
 
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\check_env_example.py
+    & 'python' scripts\\check_env_example.py
 """
 
 from __future__ import annotations

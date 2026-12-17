@@ -2,19 +2,19 @@
 
 运行方式::
 
-    $env:PYTHONPATH='D:\\Work\\dshwork\\reemoon-ingest-microservices\\packages\\ingest_contracts\\src;D:\\Work\\dshwork\\reemoon-ingest-microservices\\services\\chunk-service'
-    & 'D:\\CompilePackage\\conda\\python.exe' -m tests.selfcheck
+    $env:PYTHONPATH='<repo-root>\\packages\\ingest_contracts\\src;<repo-root>\\services\\chunk-service'
+    & 'python' -m tests.selfcheck
 
 覆盖两大块：
 
 1. **行为自检**（硬编码期望值 + 分支决策树 + 两道硬闸门 + 三处硬校验），
    不依赖原仓库，任何环境都必须全绿。
-2. **参考实现对照**（可选）：若 ``D:\\Code\\reemoon-ai-develop`` 可读，则用
+2. **参考实现对照**（可选）：若 ``<reference-repo>`` 可读，则用
    ``ast`` 抽取原文件里的**原始函数体**、用 stub 顶掉 llama_index 后**真的执行原实现**，
    再与移植版逐值比对（identity / table_splitter / text_cleaner / ingest_file 片段 /
    整个 ``_process_single_collection``）。原仓库不可读时这一块打印 SKIP，不算失败。
 
-**不修改** ``D:\\Code\\reemoon-ai-develop`` 下任何文件（只读）。
+**不修改** ``<reference-repo>`` 下任何文件（只读）。
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import ast
 import contextlib
 import importlib.util
 import io
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -70,7 +71,11 @@ from app.domain.splitters import (
 from app.domain.table_splitter import TableRowSplitter
 from app.settings import ChunkSettings
 
-REF_ROOT = Path(r"D:\Code\reemoon-ai-develop\reemoon-ai-sys")
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+REFERENCE_REPO = Path(
+    os.getenv("INGEST_REFERENCE_REPO") or PROJECT_ROOT / ".references" / "reemoon-ai-develop"
+)
+REF_ROOT = REFERENCE_REPO / "reemoon-ai-sys"
 REF_INGEST = REF_ROOT / "app" / "ai" / "ingest"
 
 PASSED: list[str] = []

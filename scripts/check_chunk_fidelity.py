@@ -34,7 +34,7 @@ filter-service 与 chunk-service **都叫 `app` 包**，且 filter 的
 先起两个服务（`scripts/run_fidelity.ps1` 会自动做）：
 
     $env:PYTHONPATH='...\\packages\\ingest_contracts\\src'
-    & 'D:\\CompilePackage\\conda\\python.exe' scripts\\check_chunk_fidelity.py
+    & 'python' scripts\\check_chunk_fidelity.py
 
 环境变量 `FIDELITY_FILTER_URL` / `FIDELITY_CHUNK_URL` 可覆盖地址。
 """

@@ -40,4 +40,5 @@ uv.lock.bak
 
 # 控制台后端运行时的上传与运行产物（.console/uploads + runs + logs + overrides）
 .console/
+.references/
 

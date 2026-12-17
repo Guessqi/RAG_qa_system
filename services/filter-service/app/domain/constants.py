@@ -1,7 +1,7 @@
 """文档入库切片元数据的轻量字段白名单和限制。
 
 **原样移植**，唯一来源（只读参考，未修改）：
-    ``D:\\Code\\reemoon-ai-develop\\reemoon-ai-sys\\app\\constants\\ingest_metadata.py``
+    ``<reference-repo>\\reemoon-ai-sys\\app\\constants\\ingest_metadata.py``
     逐项对应关系见每一项的 ``ingest_metadata.py:行号`` 注释。
 
 另附两处从 ``app/ai/ingest/ingest_file.py`` 移植的常量：

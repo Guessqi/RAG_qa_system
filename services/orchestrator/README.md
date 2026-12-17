@@ -123,7 +123,7 @@ parsed.document_id = options.document_id or parsed.document_id
 ```powershell
 # 离线自检（59 项：编排、失败语义、HTTP/MQ/Hybrid 三种传输）
 $env:PYTHONPATH="$contracts;$PSScriptRoot"   # contracts = packages\ingest_contracts\src
-& 'D:\CompilePackage\conda\python.exe' -m tests.selfcheck
+& 'python' -m tests.selfcheck
 
 # 全链路对拍（四个真实服务，一键起停）
 powershell -ExecutionPolicy Bypass -File ..\..\scripts\run_e2e.ps1

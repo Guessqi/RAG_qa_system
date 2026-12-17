@@ -1,7 +1,7 @@
 """文本清洗与截断：``TextCleaner`` / ``TextTruncator`` 的去 llama_index 移植。
 
 **原样移植**，唯一来源（只读参考，未修改）：
-    ``D:\\Code\\reemoon-ai-develop\\reemoon-ai-sys\\app\\ai\\ingest\\text_cleaner.py``
+    ``<reference-repo>\\reemoon-ai-sys\\app\\ai\\ingest\\text_cleaner.py``
 
 移植说明（去 llama_index 的等价改写）：
     1. 源类继承 ``llama_index.core.schema.TransformComponent``（= pydantic BaseModel +

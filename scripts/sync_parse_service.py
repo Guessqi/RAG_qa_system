@@ -24,8 +24,8 @@
     python scripts/sync_parse_service.py --only added
     python scripts/sync_parse_service.py --apply --only modified
 
-    # 4) 换源目录（磁盘上有 8 份 unstructured_parser，默认只认 D:\\Code\\reemoon-ai-develop）
-    python scripts/sync_parse_service.py --source D:\\Work\\cdxcode\\reemoon-ai\\unstructured_parser
+    # 4) 换源目录（磁盘上有 8 份 unstructured_parser，默认只认 <reference-repo>）
+    python scripts/sync_parse_service.py --source <path-to-unstructured-parser>
 
 ## 转化的是哪一部分
 
@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -48,17 +49,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_source_snapshot import collect, sha256  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SOURCE = Path(r"D:\Code\reemoon-ai-develop\unstructured_parser")
+REFERENCE_REPO = Path(
+    os.getenv("INGEST_REFERENCE_REPO") or ROOT / ".references" / "reemoon-ai-develop"
+)
+DEFAULT_SOURCE = REFERENCE_REPO / "unstructured_parser"
 DEFAULT_DEST = ROOT / "services" / "parse-service"
 
 # 我们自己的文件 / 源里没有的资产：永不覆盖、永不删
 KEEP_LOCAL = {"PROVENANCE.md"}
 KEEP_DIRS = {"wheels"}
-PYTHON = r"D:\CompilePackage\conda\python.exe"
-PYTHON_TARGET = (
-    r"C:\Users\Administrator\AppData\Roaming\uv\python"
-    r"\cpython-3.14-windows-x86_64-none\python.exe"
-)
+PYTHON = os.getenv("PARSE_PYTHON") or sys.executable
 
 
 def plan(source: Path, dest: Path) -> dict[str, list[str]]:
@@ -158,9 +158,9 @@ def compile_check(dest: Path) -> bool:
     于是"编译其实通过了"也会让整个转化报失败。改成把输出重定向到**文件**
     （文件重定向不是管道，允许）。
     """
-    python = PYTHON_TARGET if Path(PYTHON_TARGET).is_file() else PYTHON
+    python = PYTHON
     if not Path(python).is_file():
-        print("  （找不到 3.14 解释器，跳过编译检查）")
+        print("  （找不到 PARSE_PYTHON 指定的解释器，跳过编译检查）")
         return True
 
     log = ROOT / ".console" / "logs" / "sync-compile.log"

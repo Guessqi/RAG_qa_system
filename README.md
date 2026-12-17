@@ -14,7 +14,7 @@ API Key（OpenAI 兼容）两种方式；详见 [模型接入说明](docs/05-模
 
 ## 统一启动后端（Windows PowerShell）
 
-在 `E:\cdxcode\unstructured_parse` 执行：
+在仓库根目录执行：
 
 ```powershell
 # 首次准备共享环境（Python >=3.11）
@@ -44,10 +44,15 @@ Python 来运行业务服务；也可通过 `--python` / `--parse-python` 指定
 按 `Ctrl+C` 统一关闭本次启动的后端；启动失败或任一进程退出也会清理其余进程。
 为避免重载子进程残留，解析服务通过 Uvicorn 启动，不启用 `reload`。
 
+可选的源码差分与同步脚本需要外部参考仓库。通过 `INGEST_REFERENCE_REPO` 指向包含
+`unstructured_parser` 和 `reemoon-ai-sys` 的目录，或将其放在仓库内
+`.references/reemoon-ai-develop/`；该目录已被 Git 忽略。控制台读取参考源码时也可用
+`CONSOLE_MAIN_SERVER_ROOT` 单独指定 `reemoon-ai-sys` 目录。
+
 把现有单体 `reemoon-ai-develop` 里的**解析 → 过滤 → 二次切片 → 向量化**四段能力
 拆成四个可独立部署的服务，再用一个编排器串起来。
 
-> **本目录是新增产物。** 参考源码 `D:\Code\reemoon-ai-develop` 全程**只读**，未做任何修改。
+> **本目录是新增产物。** 参考源码位于外部参考仓库，全程**只读**，未做任何修改。
 
 ---
 
@@ -145,10 +150,10 @@ powershell -ExecutionPolicy Bypass -File scripts\verify_all.ps1
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
-$root='D:\Work\dshwork\reemoon-ingest-microservices'
+$root=(Resolve-Path .).Path
 $env:PYTHONPATH="$root\packages\ingest_contracts\src;$root\services\orchestrator"
 Set-Location "$root\services\orchestrator"
-& 'D:\CompilePackage\conda\python.exe' -m tests.selfcheck
+python -m tests.selfcheck
 ```
 
 > 注意：**不要把 python 的输出用管道接给 `Select-Object`**，本机执行沙箱会拒绝这种
@@ -159,17 +164,17 @@ Set-Location "$root\services\orchestrator"
 用 stdlib 起四个阶段的桩服务（端口由 OS 分配），再用**真实 HTTP** 把编排器跑通：
 
 ```powershell
-$root='D:\Work\dshwork\reemoon-ingest-microservices'
+$root=(Resolve-Path .).Path
 $env:PYTHONIOENCODING='utf-8'
 $env:PYTHONPATH="$root\packages\ingest_contracts\src;$root\services\orchestrator"
 Set-Location $root
-& 'D:\CompilePackage\conda\python.exe' scripts\dev_stub_services.py --smoke
+python scripts\dev_stub_services.py --smoke
 ```
 
 它会打印每个阶段的耗时、调用次数与断言结果。同一个脚本也可以只起服务供手工联调：
 
 ```powershell
-& 'D:\CompilePackage\conda\python.exe' scripts\dev_stub_services.py --serve
+python scripts\dev_stub_services.py --serve
 # parse 9998 / filter 10002 / chunk 10003 / embed 10004
 ```
 
@@ -498,9 +503,9 @@ scripts\run_fidelity.ps1 -NoUnify     # 旧口径，重现 5 个拒收 + 截断
 复现测量：
 
 ```powershell
-$env:PYTHONPATH='D:\Code\reemoon-ai-develop\unstructured_parser'
+$env:PYTHONPATH='<path-to-unstructured-parser>'
 $env:NUMBA_DISABLE_JIT='1'      # 绕过 numba 在 PYTHONPATH 场景下的 cache locator 报错
-& 'D:\Code\reemoon-ai-develop\unstructured_parser\.venv\Scripts\python.exe' `
+python `
     scripts\measure_parser_chunking_params.py
 ```
 
@@ -589,7 +594,7 @@ console-ui/                   SoybeanAdmin 2.1.0 前端（Vue3 + Vite7 + NaiveUI
 # 后端
 cd services\console-service
 $env:PYTHONPATH="$PWD\..\..\packages\ingest_contracts\src;$PWD"
-& 'D:\CompilePackage\conda\python.exe' -m app.server      # http://127.0.0.1:10010
+python -m app.server      # http://127.0.0.1:10010
 
 # 前端
 cd ..\..\console-ui

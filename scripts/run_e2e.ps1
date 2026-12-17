@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 
 $root = Split-Path -Parent $PSScriptRoot
-$python = 'D:\CompilePackage\conda\python.exe'
+$python = 'python'
 if (-not (Test-Path $python)) { $python = 'python' }
 $contracts = Join-Path $root 'packages\ingest_contracts\src'
 $logDir = Join-Path $root '.e2e-logs'

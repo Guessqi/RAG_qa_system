@@ -2,8 +2,8 @@
 
 运行（PowerShell）::
 
-    $env:PYTHONPATH='D:\\Work\\dshwork\\reemoon-ingest-microservices\\packages\\ingest_contracts\\src;D:\\Work\\dshwork\\reemoon-ingest-microservices\\services\\filter-service'
-    & 'D:\\CompilePackage\\conda\\python.exe' -m tests.selfcheck
+    $env:PYTHONPATH='<repo-root>\\packages\\ingest_contracts\\src;<repo-root>\\services\\filter-service'
+    & 'python' -m tests.selfcheck
 
 覆盖内容：
     A. 契约行为：元素顺序 / 空内容丢弃 / FilterStats 计数
@@ -72,7 +72,10 @@ from app.domain.validation import (  # noqa: E402
 from app.settings import FilterSettings  # noqa: E402
 
 # 只读源仓库（绝对不要修改）
-SOURCE_ROOT = Path(r"D:\Code\reemoon-ai-develop\reemoon-ai-sys")
+REFERENCE_REPO = Path(
+    os.getenv("INGEST_REFERENCE_REPO") or PROJECT_ROOT / ".references" / "reemoon-ai-develop"
+)
+SOURCE_ROOT = REFERENCE_REPO / "reemoon-ai-sys"
 SRC_TEXT_CLEANER = SOURCE_ROOT / "app" / "ai" / "ingest" / "text_cleaner.py"
 SRC_INGEST_FILE = SOURCE_ROOT / "app" / "ai" / "ingest" / "ingest_file.py"
 SRC_INGEST_METADATA = SOURCE_ROOT / "app" / "constants" / "ingest_metadata.py"

@@ -841,7 +841,8 @@ def _env_example_names() -> set[str]:
 # --------------------------------------------------------------------------- #
 # 主服务源码位置（可用 CONSOLE_MAIN_SERVER_ROOT 覆盖）
 MAIN_SERVER_ROOT = Path(
-    os.getenv("CONSOLE_MAIN_SERVER_ROOT") or r"D:\Code\reemoon-ai-develop\reemoon-ai-sys"
+    os.getenv("CONSOLE_MAIN_SERVER_ROOT")
+    or PROJECT_ROOT / ".references" / "reemoon-ai-develop" / "reemoon-ai-sys"
 )
 METADATA_MODULE = "app/constants/ingest_metadata.py"
 

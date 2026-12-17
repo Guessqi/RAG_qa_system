@@ -115,7 +115,7 @@
 ```json
 {
   "ok": true,
-  "overrides_file": "D:\\...\\.console\\overrides.env",
+  "overrides_file": ".console/overrides.env",
   "values": {
     "CHUNKING_MAX_CHARACTERS": {
       "default": 600, "override": 900, "effective": 900, "source": "override"
@@ -150,7 +150,7 @@
   "added": [],
   "unknown_changed": [],
   "restart_required": ["parse"],
-  "overrides_file": "D:\\...\\.console\\overrides.env",
+  "overrides_file": ".console/overrides.env",
   "overrides_count": 1,
   "previous_count": 0
 }
@@ -187,7 +187,7 @@
 {
   "ok": true,
   "source": "app/constants/ingest_metadata.py",
-  "source_abs": "D:\\Code\\...\\app\\constants\\ingest_metadata.py",
+  "source_abs": "<reference-repo>/.../app/constants/ingest_metadata.py",
   "mtime": "2026-10-14 14:13:00",
   "total": 125,
   "fields": ["filename", "page", "..."],
@@ -242,7 +242,7 @@
   "collections": {
     "available": true,
     "source": "app/ai/retrievals/milvus_schema.py",
-    "source_abs": "D:\\Code\\...\\milvus_schema.py",
+    "source_abs": "<reference-repo>/.../milvus_schema.py",
     "mtime": "2026-10-12 10:21:27",
     "error": null,
     "constants": { "DENSE_DIM": 1024, "TEXT_MAX_LENGTH": 65535, "KB_CODE_MAX_LENGTH": 2048,
